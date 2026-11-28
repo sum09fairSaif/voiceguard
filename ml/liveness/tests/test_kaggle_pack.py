@@ -288,6 +288,44 @@ def test_extra_clips_read_back_from_their_own_folder_after_joining(processed, tm
     assert all(len(packed.read(i)) > 0 for i in range(len(joined)))
 
 
+def test_a_fine_tune_starts_from_the_init_dataset_at_lower_rates(tmp_path):
+    out = tmp_path / "script"
+    kaggle_pack.write_script(kaggle_pack.Path(kaggle_pack.__file__).parent, out, "someone", "tune", 3, 8.0,
+                             resume=False, arch="ssl", init="xlsr.pth", lr=3e-5, ssl_lr=3e-6)
+    script = (out / "run.py").read_text(encoding="utf-8")
+    compile(script, "run.py", "exec")
+    assert "INIT = 'xlsr.pth'" in script
+    assert 'args += ["--init", start[0]]' in script
+    # After the defaults, so they win.
+    assert repr(kaggle_pack.SSL_TRAIN_ARGS + ["--lr", "3e-05", "--ssl-lr", "3e-06"]) in script
+    meta = json.loads((out / "kernel-metadata.json").read_text())
+    assert f"someone/{kaggle_pack.INIT_DATASET}" in meta["dataset_sources"]
+
+
+def test_a_run_without_init_neither_attaches_nor_looks_for_one(tmp_path):
+    out = tmp_path / "script"
+    kaggle_pack.write_script(kaggle_pack.Path(kaggle_pack.__file__).parent, out, "someone", "run1", 3, 7.5,
+                             resume=False)
+    assert "INIT = None" in (out / "run.py").read_text(encoding="utf-8")
+    meta = json.loads((out / "kernel-metadata.json").read_text())
+    assert f"someone/{kaggle_pack.INIT_DATASET}" not in meta["dataset_sources"]
+
+
+def test_the_init_pack_holds_only_the_checkpoint(tmp_path):
+    weights = tmp_path / "xlsr.pth"
+    weights.write_bytes(b"weights")
+    out = tmp_path / "init"
+    out.mkdir()
+    (out / "old.pth").write_bytes(b"old")
+
+    kaggle_pack.write_init(weights, out, "someone")
+
+    assert sorted(p.name for p in out.iterdir()) == ["dataset-metadata.json", "xlsr.pth"]
+    assert (out / "xlsr.pth").read_bytes() == b"weights"
+    meta = json.loads((out / "dataset-metadata.json").read_text())
+    assert meta["id"] == f"someone/{kaggle_pack.INIT_DATASET}"
+
+
 def test_a_rawboost_run_with_extra_data_attaches_it_and_asks_for_rawboost(tmp_path):
     out = tmp_path / "script"
     kaggle_pack.write_script(kaggle_pack.Path(kaggle_pack.__file__).parent, out, "someone", "xlsr2", 8, 8.0,

@@ -9,6 +9,7 @@ From ml/liveness/, after preprocess.py:
     python kaggle_pack.py --user <kaggle-username> --script-only --noise --name <run>   # train with them
     python kaggle_pack.py --user <kaggle-username> --extra-only asvspoof2017            # a dataset added later
     python kaggle_pack.py --user <kaggle-username> --script-only --extra --name <run>   # train with it too
+    python kaggle_pack.py --user <kaggle-username> --script-only --init <weights.pth> --name <run>   # fine-tune
 
 Writes, in data/kaggle/:
 - data/: the training clips and a dev sample, packed into a few big files
@@ -30,6 +31,12 @@ Writes, in data/kaggle/:
       kaggle datasets create -p data/kaggle/extra
   (or `kaggle datasets version -p data/kaggle/extra -m "..."` to replace it).
   Then pack the script with --extra: on Kaggle its clips join data/'s.
+- init/ (with --init <weights.pth>): a model of ours to start from instead
+  of the usual starting point, e.g. to fine-tune it on new data. Its own
+  private dataset, replaced each time:
+      kaggle datasets create -p data/kaggle/init
+  (or `kaggle datasets version -p data/kaggle/init -m "..."`). Fine-tuning
+  usually wants lower learning rates too: --lr and --ssl-lr.
 
 To keep the upload small, without losing anything training would use:
 - clips are cut to their first 5 seconds (training takes 4-second windows);
@@ -60,6 +67,7 @@ SHARD_BYTES = 2_000_000_000
 DATASET = "voiceguard-liveness-data"
 NOISE_DATASET = "voiceguard-liveness-noise"
 EXTRA_DATASET = "voiceguard-liveness-extra"
+INIT_DATASET = "voiceguard-liveness-init"
 INDEX = "manifest.processed.parquet"
 EXTRA_INDEX = "manifest.extra.parquet"
 SCRIPT = "voiceguard-liveness-train"
@@ -222,6 +230,20 @@ def write_extra_metadata(out: Path, user: str, sources: list[str]) -> None:
     }, indent=2))
 
 
+def write_init(weights: Path, out: Path, user: str) -> None:
+    """The checkpoint to start from, alone in out, as the init dataset."""
+    if not weights.is_file():
+        raise SystemExit(f"no checkpoint at {weights}")
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    shutil.copyfile(weights, out / weights.name)
+    (out / "dataset-metadata.json").write_text(json.dumps({
+        "title": INIT_DATASET, "id": f"{user}/{INIT_DATASET}", "licenses": [{"name": "other"}],
+        "description": "A VoiceGuard liveness checkpoint to start training from (private).",
+    }, indent=2))
+
+
 def write_dataset_metadata(out: Path, user: str) -> None:
     """Kaggle's description of the dataset. Rewritten every time, so the
     username can be changed without packing the data again."""
@@ -252,6 +274,7 @@ def noise_usable(root):
     return echoes and noises
 
 NAME, EPOCHS, MAX_HOURS, RESUME, NOISE, EXTRA = {name!r}, {epochs}, {max_hours}, {resume}, {noise}, {extra}
+INIT = {init!r}
 TRAIN_ARGS, EXTRA_PACKAGES = {train_args!r}, {extra_packages!r}
 CODE = {code!r}
 
@@ -319,6 +342,12 @@ elif RESUME:
     for depth in range(1, 5):
         print(*sorted(glob.glob("/kaggle/input/" + "*/" * depth)), sep="\\n")
     sys.exit(f"no runs/{{NAME}}/last.pth in the inputs above, so there's nothing to carry on from")
+elif INIT:
+    # A model of ours to fine-tune (kaggle_pack.py --init).
+    start = find(INIT)
+    if not start:
+        sys.exit(f"--init, but no {{INIT}} in /kaggle/input; is the init dataset attached?")
+    args += ["--init", start[0]]
 elif "--arch" not in TRAIN_ARGS:
     args += ["--init", str(data / {weights!r})]
 
@@ -328,24 +357,31 @@ subprocess.run([sys.executable, "train.py", *args], cwd=code, check=True)
 
 
 def write_script(here: Path, out: Path, user: str, name: str, epochs: int, max_hours: float, resume: bool,
-                 noise: bool = False, arch: str = "aasist", extra: bool = False, rawboost: bool = False) -> None:
+                 noise: bool = False, arch: str = "aasist", extra: bool = False, rawboost: bool = False,
+                 init: str | None = None, lr: float | None = None, ssl_lr: float | None = None) -> None:
+    """init: the file name of a checkpoint in the init dataset to start
+    from. lr and ssl_lr replace the learning rates (train.py's last value
+    wins)."""
+    rates = (["--lr", str(lr)] if lr is not None else []) + (["--ssl-lr", str(ssl_lr)] if ssl_lr is not None else [])
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
         for file in CODE:
             tar.add(here / file, arcname=file)
     out.mkdir(parents=True, exist_ok=True)
     (out / "run.py").write_text(RUN_SCRIPT.format(
-        name=name, epochs=epochs, max_hours=max_hours, resume=resume, noise=noise, extra=extra, weights=WEIGHTS,
+        name=name, epochs=epochs, max_hours=max_hours, resume=resume, noise=noise, extra=extra, init=init,
+        weights=WEIGHTS,
         index=INDEX, extra_index=EXTRA_INDEX,
         pins=kaggle_pins(here / "requirements.txt"),
-        train_args=(SSL_TRAIN_ARGS if arch == "ssl" else []) + (["--rawboost"] if rawboost else []),
+        train_args=(SSL_TRAIN_ARGS if arch == "ssl" else []) + (["--rawboost"] if rawboost else []) + rates,
         extra_packages=[TRANSFORMERS] if arch == "ssl" else [],
         code=base64.b64encode(buffer.getvalue()).decode()), encoding="utf-8")
     (out / "kernel-metadata.json").write_text(json.dumps({
         "id": f"{user}/{SCRIPT}", "title": SCRIPT, "code_file": "run.py", "language": "python",
         "kernel_type": "script", "is_private": True, "enable_gpu": True, "enable_internet": True,
         "dataset_sources": [f"{user}/{DATASET}"] + ([f"{user}/{NOISE_DATASET}"] if noise else [])
-        + ([f"{user}/{EXTRA_DATASET}"] if extra else []),
+        + ([f"{user}/{EXTRA_DATASET}"] if extra else [])
+        + ([f"{user}/{INIT_DATASET}"] if init else []),
         # Its own last output, so the next session can carry on from last.pth.
         "kernel_sources": [f"{user}/{SCRIPT}"] if resume else [],
         "competition_sources": [],
@@ -354,6 +390,8 @@ def write_script(here: Path, out: Path, user: str, name: str, epochs: int, max_h
           + (", with echo and noise" if noise else "")
           + (", with RawBoost" if rawboost else "")
           + (", with the extra dataset" if extra else "")
+          + (f", starting from {init}" if init else "")
+          + (f", learning rates {' '.join(rates)}" if rates else "")
           + (", carrying on from the last session" if resume else ""))
 
 
@@ -375,6 +413,10 @@ def main() -> None:
     parser.add_argument("--extra", action="store_true",
                         help="attach the extra dataset, and stop on Kaggle if it isn't there")
     parser.add_argument("--rawboost", action="store_true", help="train with RawBoost (augment.py)")
+    parser.add_argument("--init", type=Path, metavar="WEIGHTS",
+                        help="start from this checkpoint of ours (packed into init/ to upload)")
+    parser.add_argument("--lr", type=float, help="learning rate instead of the default")
+    parser.add_argument("--ssl-lr", type=float, help="the ssl front end's learning rate instead of the default")
     parser.add_argument("--arch", choices=["aasist", "ssl"], default="aasist",
                         help="ssl: wav2vec 2.0 XLS-R + AASIST (models/ssl_aasist.py)")
     args = parser.parse_args()
@@ -395,8 +437,13 @@ def main() -> None:
         write_data(args.data_dir, out / "data", args.workers)
     if (out / "data").is_dir():
         write_dataset_metadata(out / "data", args.user)
+    if args.init:
+        write_init(args.init, out / "init", args.user)
+        print(f"{out / 'init'}: upload with `kaggle datasets create -p {out / 'init'}` "
+              f"(or `kaggle datasets version`) before pushing the script")
     write_script(Path(__file__).parent, out / "script", args.user, args.name, args.epochs, args.max_hours,
-                 args.resume, args.noise, args.arch, args.extra, args.rawboost)
+                 args.resume, args.noise, args.arch, args.extra, args.rawboost,
+                 args.init.name if args.init else None, args.lr, args.ssl_lr)
 
 
 if __name__ == "__main__":

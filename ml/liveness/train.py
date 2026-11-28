@@ -70,7 +70,7 @@ def main() -> None:
     parser.add_argument("--name", required=True, help="folder under data/runs/")
     parser.add_argument("--arch", choices=["aasist", "ssl"], default="aasist",
                         help="aasist: AASIST alone; ssl: wav2vec 2.0 XLS-R + AASIST")
-    parser.add_argument("--init", type=Path, help="checkpoint to start from (AASIST only)")
+    parser.add_argument("--init", type=Path, help="checkpoint to start from (needed for AASIST)")
     parser.add_argument("--resume", action="store_true", help="carry on from data/runs/<name>/last.pth")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--epochs", type=int, default=10)
