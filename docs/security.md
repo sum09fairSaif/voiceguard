@@ -74,9 +74,9 @@ tune a cloned voice. Recordings are never stored; voiceprints are stored encrypt
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| AU-2 / AU-3 Event logging and content | Sign-ups, email confirmations, sign-ins (success, failure, lockout), sign-outs, enrollment and voice-check decisions are recorded with a time, the event, a user id hashed with a server key, and a reason word. No emails, addresses, passwords, tokens, audio or scores. The same events go to the analytics service for dashboards | `audit.py` | `test_audit.py` | Live; password resets in review #224 |
+| AU-2 / AU-3 Event logging and content | Sign-ups, email confirmations, sign-ins (success, failure, lockout), sign-outs, enrollment and voice-check decisions are recorded with a time, the event, a user id hashed with a server key, and a reason word. No emails, addresses, passwords, tokens, audio or scores. The same events go to the analytics service for dashboards | `audit.py` | `test_audit.py` | Live; password resets in the next release (#224) |
 | AU-9 Protection of audit information | Records can only hold a fixed set of fields; user ids are hashed with a server key, so they can't be traced back without it | `audit.py` | `test_audit.py` | Live |
-| AU-11 Audit record retention | Kept 30 days, then deleted automatically | `audit.py`, `db.py` (TTL index) | `test_audit.py` | Live |
+| AU-11 Audit record retention | The database copy is kept 30 days, then deleted automatically. The copy sent to the analytics service (PostHog, when its key is set) follows PostHog's own retention | `audit.py`, `db.py` (TTL index) | `test_audit.py` | Live |
 
 ## Configuration Management (CM)
 
@@ -84,13 +84,13 @@ tune a cloned voice. Recordings are never stored; voiceprints are stored encrypt
 |---|---|---|---|---|
 | CM-3 Configuration change control | Every change goes through a pull request with CI; `dev` and `main` are protected branches; `dev` needs an approving review and an up-to-date branch | GitHub branch protection, `.github/workflows/ci.yml` | CI on every PR | Live |
 | CM-6 Configuration settings | Settings come from the environment with safe defaults; invalid values stop the server at startup rather than running misconfigured | `config.py` | Settings tests across the suite | Live |
-| CM-7 Least functionality | Interactive API docs are off unless explicitly turned on; the CI token is read-only; the browser may only use the microphone on our own pages | `main.py`, `.github/workflows/*.yml`, `frontend/vercel.json` | `test_hardening.py`, `securityHeaders.test.ts` | Live |
+| CM-7 Least functionality | Interactive API docs are off unless explicitly turned on; each workflow's token gets only what it needs: read-only for CI, plus writing issues for the uptime check (`uptime.yml`) and writing scan results for CodeQL (`codeql.yml`); the browser may only use the microphone on our own pages | `main.py`, `.github/workflows/*.yml`, `frontend/vercel.json` | `test_hardening.py`, `securityHeaders.test.ts` | Live |
 
 ## Contingency Planning (CP)
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| CP-2 Contingency plan | A runbook covers where to look, pausing parts of the app, rotating each secret and who to tell | `docs/runbook.md` | n/a | Live; updates in review #216, #230 |
+| CP-2 Contingency plan | A runbook covers where to look, pausing parts of the app, rotating each secret and who to tell | `docs/runbook.md` | n/a | Live; updates in review #216, and in the next release (#230) |
 
 ## Identification and Authentication (IA)
 
@@ -112,7 +112,7 @@ tune a cloned voice. Recordings are never stored; voiceprints are stored encrypt
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| RA-5 Vulnerability monitoring and scanning | Dependabot proposes dependency updates; CI checks every dependency list for known vulnerabilities and fails on any that hasn't been accepted with a written reason; CodeQL scans the Python and TypeScript | `.github/dependabot.yml`, `.github/workflows/ci.yml`, `codeql.yml`, `.github/pip-audit-accepted.txt` | CI | Live |
+| RA-5 Vulnerability monitoring and scanning | Dependabot proposes dependency updates; CI checks every dependency list for known vulnerabilities. For Python (pip-audit) it fails on any that hasn't been accepted with a written reason in `.github/pip-audit-accepted.txt`; for the frontend (`npm audit --audit-level=high`) it fails on high and critical ones, lets low and moderate ones pass, and has no accepted list; CodeQL scans the Python and TypeScript | `.github/dependabot.yml`, `.github/workflows/ci.yml`, `codeql.yml`, `.github/pip-audit-accepted.txt` | CI | Live |
 
 ## System and Services Acquisition (SA)
 
@@ -124,11 +124,11 @@ tune a cloned voice. Recordings are never stored; voiceprints are stored encrypt
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| SC-5 Denial-of-service protection | Request bodies are capped in size and must arrive within 30 seconds; limits per client and per account on every route, including a daily cap of voice checks per account; a daily cap on paid speech-to-text calls, from voice checks and enrollment alike | `body_limit.py`, `rate_limit.py`, `client_address.py`, `transcription_budget.py` | `test_body_limit.py`, `test_client_limits.py`, `test_transcription_budget.py` | Live |
-| SC-8 Transmission confidentiality | HTTPS only: the hosting platforms terminate TLS, the frontend's host sends HSTS, and the page upgrades any plain request | Hosting; `frontend/vercel.json` | `securityHeaders.test.ts` | Live |
+| SC-5 Denial-of-service protection | Request bodies are capped in size and must arrive within 30 seconds; per-client limits on signing up, sending and entering email codes, signing in, new passages, voice checks and enrollment samples; per-account (or per-address) limits on sending email codes, new passages, voice checks (plus a daily cap), enrollment samples and reset requests; an overall cap on sign-ups and on reset requests. Not limited yet: checking and using a reset link, the account and activity screens, signing out, enrollment status and clearing samples; a daily cap on paid speech-to-text calls, from voice checks and enrollment alike | `body_limit.py`, `rate_limit.py`, `client_address.py`, `transcription_budget.py`, `routers/*.py` | `test_body_limit.py`, `test_client_limits.py`, `test_transcription_budget.py` | Live |
+| SC-8 Transmission confidentiality | HTTPS only: the hosting platforms terminate TLS, the frontend's host (Vercel) sends HSTS by default (two years), and the page upgrades any plain request. The API's host doesn't send HSTS | Hosting; `frontend/vercel.json` (the upgrade) | `securityHeaders.test.ts` (the upgrade); HSTS checked by hand on the live site | Live |
 | SC-13 Cryptographic protection | bcrypt for passwords, HMAC-SHA256 signed tokens, Fernet (AES-128-CBC + HMAC) for stored voiceprints, SHA-256 hashes for reset links | `security.py`, `voiceprints.py`, `password_reset.py` | `test_signup.py`, `test_tokens.py`, `test_voiceprints.py`, `test_password_reset.py` | Live |
 | SC-18 Mobile code | A Content Security Policy lets the page run only its own scripts, and connect only to our API and the analytics ingest address; it can't be framed by another site | `frontend/vercel.json` | `securityHeaders.test.ts` | Live |
-| SC-23 Session authenticity | Tokens are signed and carry an id, a session id, an issuer and an audience; any edit breaks the signature; signed-out sessions, and those of deleted accounts, are refused. The session cookie is HttpOnly, Secure and SameSite=Strict | `security.py`, `sessions.py`, `session_cookie.py` | `test_tokens.py`, `test_sessions.py` | Live; the app relying on the cookie alone in the next release (#192) |
+| SC-23 Session authenticity | Tokens are signed and carry an id, a session id, an issuer and an audience; any edit breaks the signature; signed-out sessions, and those of deleted accounts, are refused. The session cookie is HttpOnly, Secure and SameSite=Strict | `security.py`, `sessions.py`, `session_cookie.py` | `test_tokens.py`, `test_sessions.py`, `test_cookie_session.py` | Live; the app relying on the cookie alone in the next release (#192) |
 | SC-28 Protection of information at rest | Voiceprints are encrypted; recordings are never stored; passwords are hashed | `voiceprints.py`, `audio_upload.py` | `test_voiceprints.py`, `test_enroll.py` | Live |
 
 ## System and Information Integrity (SI)
@@ -136,13 +136,13 @@ tune a cloned voice. Recordings are never stored; voiceprints are stored encrypt
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
 | SI-4 System monitoring | Security events feed an analytics dashboard; front-end errors and the sign-up → voice-check funnel are reported under a keyed stand-in id, never the account id, with session recording off and nothing sent when the browser asks not to be tracked | `audit.py`, `frontend/src/posthog.ts` | `test_audit.py`, `posthog.test.ts` | Live |
-| SI-4(5) System-generated alerts | An outside monitor checks `/health` every 5 minutes and emails an alert when the API stops answering and when it's back; a scheduled GitHub check opens an "API is down" issue as a backup | UptimeRobot, `.github/workflows/uptime.yml` | `test_uptime_check.py` | Live; documented in review #230 |
+| SI-4(5) System-generated alerts | An outside monitor checks `/health` every 5 minutes and emails an alert when the API stops answering and when it's back; a scheduled GitHub check opens an "API is down" issue as a backup | UptimeRobot, `.github/workflows/uptime.yml` | `test_uptime_check.py` | Live; documented in the next release (#230) |
 | SI-10 Information input validation | Every request body is validated against a schema; uploads are checked for type and size; passages are single-use | `schemas.py`, `audio_upload.py`, `challenges.py` | `test_signup.py`, `test_enroll.py`, `test_challenge.py` | Live |
 | SI-11 Error handling | Errors return plain messages without internals; the server's text is never shown as-is in the app | `main.py`, `frontend/src/api/errors.ts` | `test_*` (error cases), `errors.test.ts` | Live |
 
 ## Not yet built
 
-Account recovery for someone who can't pass the voice check (#20) is planned.
-In review: the Activity screen (#223, for #221), password resets as security
-events (#224), checking a reset link as soon as it opens (#225, for #109), and the
-replay-trained liveness model (#232, for #231).
+In review: account recovery for someone who can't pass the voice check (#234,
+for #20), the Activity screen (#223, for #221) and the replay-trained liveness
+model (#232, for #231). In the next release: password resets as security events
+(#224) and checking a reset link as soon as it opens (#225, for #109).
