@@ -41,16 +41,32 @@ def issue_token(resets: Collection, user_id: str, now: datetime | None = None) -
     Returns the token, to be emailed; only its hash is kept."""
     now = now or datetime.now(UTC)
     token = secrets.token_urlsafe(TOKEN_BYTES)
-    # Only the newest link works.
+    # Only the newest link works. Deleting the older ones is tidying up:
+    # two requests at the same moment can both delete, then both insert,
+    # so _newer_exists is what actually enforces it (#236).
     resets.delete_many({"user_id": user_id})
     resets.insert_one(
         {
             "_id": _hash(token),
             "user_id": user_id,
+            "issued_at": now,
             "expires_at": now + timedelta(minutes=config.PASSWORD_RESET_MINUTES),
         }
     )
     return token
+
+
+def _newer_exists(resets: Collection, record: dict) -> bool:
+    """Whether the account has a link issued after this one. Ties (the same
+    instant) go to the larger hash, so exactly one of two links wins. A link
+    stored before issue times were kept counts as older than any that has one."""
+    others = {"user_id": record["user_id"], "_id": {"$ne": record["_id"]}}
+    issued = record.get("issued_at")
+    if issued is None:
+        newer = {**others, "issued_at": {"$exists": True}}
+    else:
+        newer = {**others, "$or": [{"issued_at": {"$gt": issued}}, {"issued_at": issued, "_id": {"$gt": record["_id"]}}]}
+    return resets.count_documents(newer, limit=1) > 0
 
 
 def find_token(resets: Collection, token: str, now: datetime | None = None) -> str | None:
@@ -59,7 +75,9 @@ def find_token(resets: Collection, token: str, now: datetime | None = None) -> s
     password doesn't cost the user their link."""
     now = now or datetime.now(UTC)
     record = resets.find_one({"_id": _hash(token), "expires_at": {"$gt": now}})
-    return record["user_id"] if record else None
+    if record is None or _newer_exists(resets, record):
+        return None
+    return record["user_id"]
 
 
 def use_token(resets: Collection, token: str, now: datetime | None = None) -> str | None:
@@ -69,7 +87,8 @@ def use_token(resets: Collection, token: str, now: datetime | None = None) -> st
     now = now or datetime.now(UTC)
     # One step: of two requests with the same link, only one gets it.
     record = resets.find_one_and_delete({"_id": _hash(token), "expires_at": {"$gt": now}})
-    if record is None:
+    # An older link is used up without working: a newer one was sent.
+    if record is None or _newer_exists(resets, record):
         return None
     resets.delete_many({"user_id": record["user_id"]})
     return record["user_id"]

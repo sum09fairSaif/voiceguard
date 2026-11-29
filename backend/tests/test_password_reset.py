@@ -232,6 +232,57 @@ def test_using_a_link_uses_up_every_link_for_the_account(password_resets):
     assert password_resets.count_documents({"user_id": "u2"}) == 1
 
 
+class _NoTidying:
+    """The collection as a request sees it when another request at the same
+    moment deleted first: its own delete finds nothing to remove (#236)."""
+
+    def __init__(self, collection):
+        self.collection = collection
+
+    def delete_many(self, *args, **kwargs):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self.collection, name)
+
+
+def test_two_requests_at_once_leave_only_the_newer_link_working(password_resets):
+    noon = datetime.now(UTC).replace(microsecond=0)
+    older = issue_token(password_resets, "u1", now=noon)
+    newer = issue_token(_NoTidying(password_resets), "u1", now=noon + timedelta(seconds=1))
+    assert password_resets.count_documents({"user_id": "u1"}) == 2
+    soon = noon + timedelta(minutes=1)
+
+    assert find_token(password_resets, older, now=soon) is None
+    assert use_token(password_resets, older, now=soon) is None
+    assert find_token(password_resets, newer, now=soon) == "u1"
+    assert use_token(password_resets, newer, now=soon) == "u1"
+
+
+def test_two_links_from_the_same_instant_leave_exactly_one_working(password_resets):
+    noon = datetime.now(UTC).replace(microsecond=0)
+    one = issue_token(password_resets, "u1", now=noon)
+    two = issue_token(_NoTidying(password_resets), "u1", now=noon)
+    soon = noon + timedelta(minutes=1)
+
+    working = [token for token in (one, two) if find_token(password_resets, token, now=soon) == "u1"]
+    assert len(working) == 1
+
+
+def test_a_link_from_before_issue_times_were_kept_loses_to_a_new_one(password_resets):
+    legacy = "legacy-token"
+    password_resets.insert_one(
+        {"_id": hashlib.sha256(legacy.encode()).hexdigest(), "user_id": "u1",
+         "expires_at": datetime.now(UTC) + timedelta(minutes=5)}
+    )
+    assert find_token(password_resets, legacy) == "u1"
+
+    newer = issue_token(_NoTidying(password_resets), "u1")
+
+    assert find_token(password_resets, legacy) is None
+    assert find_token(password_resets, newer) == "u1"
+
+
 @pytest.mark.parametrize(
     "password, problem",
     [("zebrafishzebrafish", "password_repetitive"), ("samsamsamsamsam1", "password_personal")],
