@@ -232,6 +232,16 @@ def test_too_many_wrong_tries_use_the_code_up(client, outbox, account, enrolled,
     assert confirm(client, account, code).status_code == 400
 
 
+def test_the_code_survives_wrong_tries_up_to_the_limit(client, outbox, account, enrolled, paused):
+    ask(client, account)
+    code = outbox.last_code()
+    wrong = f"{(int(code) + 1) % 10**6:06d}"
+    for _ in range(config.EMAIL_CODE_MAX_TRIES - 1):
+        assert confirm(client, account, wrong).status_code == 400
+
+    assert confirm(client, account, code).status_code == 200
+
+
 def test_a_signup_code_isnt_a_recovery_code(client, outbox, account, enrolled, paused, email_codes):
     from email_verification import issue_code
 
@@ -240,10 +250,16 @@ def test_a_signup_code_isnt_a_recovery_code(client, outbox, account, enrolled, p
     assert confirm(client, account, signup_code).status_code == 400
 
 
-def test_another_accounts_code_is_refused(client, outbox, account, enrolled, paused, users):
+def test_another_accounts_code_is_refused(
+    client, outbox, account, enrolled, paused, users, voiceprints, voice_failures
+):
     ask(client, account)
     code = outbox.last_code()
     other = str(users.insert_one({"full_name": "Alex Roe", "email": "alex@example.com"}).inserted_id)
+    # Paused with a Voice ID too, so only the code decides.
+    save_voiceprint(voiceprints, other, [0.1] * 192)
+    for _ in range(config.VOICE_MAX_FAILURES):
+        record_outcome(voice_failures, other, "rejected")
 
     assert confirm(client, other, code).status_code == 400
 
@@ -255,6 +271,39 @@ def test_confirming_clears_samples_left_from_before(client, outbox, account, enr
     confirm(client, account, outbox.last_code())
 
     assert enrollments.find_one({"_id": account}) is None
+
+
+def test_confirming_clears_passages_left_from_before(client, outbox, account, enrolled, paused, enroll_prompts):
+    enroll_prompts.insert_one({"user_id": account, "text": "an old sentence"})
+    ask(client, account)
+
+    confirm(client, account, outbox.last_code())
+
+    assert enroll_prompts.find_one({"user_id": account}) is None
+
+
+def test_a_code_left_over_after_the_pause_ends_opens_nothing(
+    client, outbox, account, enrolled, paused, users, voice_failures
+):
+    from login_lockout import clear_failures
+
+    ask(client, account)
+    clear_failures(voice_failures, account)
+
+    response = confirm(client, account, outbox.last_code())
+
+    assert response.status_code == 409
+    assert "recovery_sid" not in users.find_one({"_id": ObjectId(account)})
+
+
+def test_a_code_left_over_after_the_voice_id_is_gone_opens_nothing(
+    client, outbox, account, enrolled, paused, users, voiceprints
+):
+    ask(client, account)
+    voiceprints.delete_many({})
+
+    assert confirm(client, account, outbox.last_code()).status_code == 409
+    assert "recovery_sid" not in users.find_one({"_id": ObjectId(account)})
 
 
 def test_confirming_pauses_with_enrollment(client, outbox, account, enrolled, paused, switch_store):

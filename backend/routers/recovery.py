@@ -11,6 +11,7 @@ import config
 import switches
 from audit import track
 from db import (
+    get_enroll_prompts_collection,
     get_enrollments_collection,
     get_rate_limits_collection,
     get_recovery_codes_collection,
@@ -20,6 +21,7 @@ from db import (
 )
 from email_sender import EmailSender, get_email_sender
 from email_verification import CONFIRMED, check_code, issue_code, require_verified_email
+from enrollment import discard_prompts, discard_samples
 from login_lockout import seconds_locked
 from rate_limit import count_client_request, count_request
 from recovery import code_email, grant
@@ -84,7 +86,10 @@ def confirm_recovery_code(
     request: Request,
     claims: dict = Depends(get_token_claims),
     users: Collection = Depends(get_users_collection),
+    voiceprints: Collection = Depends(get_voiceprints_collection),
+    voice_failures: Collection = Depends(get_voice_failures_collection),
     enrollments: Collection = Depends(get_enrollments_collection),
+    prompts: Collection = Depends(get_enroll_prompts_collection),
     rate_limits: Collection = Depends(get_rate_limits_collection),
     codes: Collection = Depends(get_recovery_codes_collection),
 ) -> RecoveryConfirmed:
@@ -92,10 +97,22 @@ def confirm_recovery_code(
     while. A wrong, used or expired code all get the same answer."""
     user_id = claims["sub"]
     count_client_request(rate_limits, "recovery_verify", request, config.EMAIL_CODE_CLIENT_LIMIT)
-    if check_code(codes, user_id, body.code) != CONFIRMED or not grant(users, user_id, claims["sid"]):
+    # The same rules as asking for the code, checked again (before the code
+    # is used up): a code left over after the pause ended, or after a
+    # replacement finished, must not open another recording.
+    if not has_voiceprint(voiceprints, user_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NO_VOICE_ID)
+    if not seconds_locked(voice_failures, user_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PAUSED)
+    if check_code(codes, user_id, body.code) != CONFIRMED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=CODE_NOT_ACCEPTED)
-    # Start the new recording from nothing: no samples left over from before.
-    enrollments.delete_one({"_id": user_id})
+    # Start the new recording from nothing: no samples or passages left over
+    # from before. Cleared before the grant, so if the grant fails, nothing
+    # old is left for it either.
+    discard_samples(enrollments, user_id)
+    discard_prompts(prompts, user_id)
+    if not grant(users, user_id, claims["sid"]):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=CODE_NOT_ACCEPTED)
     logger.info("recovery_confirmed user=%s", user_id)
     track("recovery_confirmed", user_id)
     return RecoveryConfirmed(enroll_minutes=config.ENROLL_WINDOW_MINUTES)

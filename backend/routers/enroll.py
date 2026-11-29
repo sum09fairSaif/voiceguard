@@ -66,9 +66,10 @@ RETRY_MESSAGES = {
     "quiet place. If this keeps happening, start over.",
 }
 UNREADABLE_MESSAGE = "We couldn't read that recording. Please record it again."
+# A recovery session whose time ran out while it was recording (#20).
+RECOVERY_ENDED = "Your time to record a new Voice ID has run out. Please ask for a new code."
 NOT_NOW = (
-    "Voice ID can only be set up right after creating your account. "
-    "Please contact the VoiceGuard team to set it up."
+    "Voice ID can only be set up right after creating your account. Please contact the VoiceGuard team to set it up."
 )
 
 
@@ -177,33 +178,41 @@ def add_enrollment_sample(
     if problem is not None:
         track("enroll_sample_refused", user_id, reason=problem)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=RETRY_MESSAGES[problem])
+    # The grant was checked before the model and speech-to-text calls, which
+    # take a while: check it again, so a grant that ran out or was replaced
+    # in the meantime can't add to (or finish) the new recording.
+    if replacing and not _recovering(users, claims, user_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RECOVERY_ENDED)
     track("enroll_sample_accepted", user_id)
 
     if add_sample(enrollments, user_id, sample.vector) >= config.ENROLL_SAMPLES_REQUIRED:
         samples = take_samples(enrollments, user_id)
         # None if a request arriving at the same moment already finished.
         if samples is not None:
+            if replacing:
+                # Sessions end before the new voice is saved, so a failure
+                # in between fails safe: the person signs in again with the
+                # old voice, never a new voice with old sessions still on.
+                revoke_all(revoked(), user_id)
             # One write: until here the old voiceprint is the one checked.
             save_voiceprint(voiceprints, user_id, build_voiceprint(samples))
             discard_prompts(prompts, user_id)
             logger.info("enrolled user=%s samples=%d replaced=%s", user_id, len(samples), replacing)
             if replacing:
-                _finish_replacing(users, voice_failures, revoked(), send, user_id)
+                _finish_replacing(users, voice_failures, send, user_id)
             else:
                 track("enrolled", user_id)
     return _status_for(users, claims, voiceprints, enrollments, prompts, user_id)
 
 
-def _finish_replacing(
-    users: Collection, voice_failures: Collection, revoked: Collection, send: EmailSender | None, user_id: str
-) -> None:
+def _finish_replacing(users: Collection, voice_failures: Collection, send: EmailSender | None, user_id: str) -> None:
     """After a new Voice ID replaces the old one (#20): it never opens the
-    account by itself. Every session ends, so the person signs in again and
-    passes a voice check with the new voice; the failed checks that paused
-    them are forgotten; the owner is told by email."""
+    account by itself. Every session has already ended (before the save), so
+    the person signs in again and passes a voice check with the new voice;
+    the failed checks that paused them are forgotten; the owner is told by
+    email."""
     clear_grant(users, user_id)
     clear_failures(voice_failures, user_id)
-    revoke_all(revoked, user_id)
     track("voiceprint_replaced", user_id)
     user = users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
     if send is None or user is None:

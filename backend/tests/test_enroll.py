@@ -1041,6 +1041,66 @@ def test_an_expired_grant_cant_replace_it(client, embedder, recovering, users, v
     assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
 
 
+def test_a_grant_that_runs_out_mid_sample_adds_nothing(client, embedder, recovering, users, enrollments):
+    # The grant is checked again after the model-service call, which takes a
+    # while: one that ran out in the meantime doesn't add the sample.
+    real_call = embedder.__class__.__call__
+
+    def slow_call(self, audio, filename):
+        users.update_one({"_id": ObjectId(USER_ID)}, {"$unset": {"recovery_sid": "", "recovery_at": ""}})
+        return real_call(self, audio, filename)
+
+    embedder.__class__.__call__ = slow_call
+    try:
+        response = send(client, headers=recovery_session())
+    finally:
+        embedder.__class__.__call__ = real_call
+
+    assert response.status_code == 409
+    assert "run out" in response.json()["detail"]
+    assert enrollments.find_one({"_id": USER_ID}) is None
+
+
+def test_a_grant_that_runs_out_before_the_last_sample_keeps_the_old_voice(
+    client, embedder, recovering, users, voiceprints
+):
+    for _ in range(config.ENROLL_SAMPLES_REQUIRED - 1):
+        send(client, headers=recovery_session())
+    real_call = embedder.__class__.__call__
+
+    def slow_call(self, audio, filename):
+        users.update_one({"_id": ObjectId(USER_ID)}, {"$unset": {"recovery_sid": "", "recovery_at": ""}})
+        return real_call(self, audio, filename)
+
+    embedder.__class__.__call__ = slow_call
+    try:
+        assert send(client, headers=recovery_session()).status_code == 409
+    finally:
+        embedder.__class__.__call__ = real_call
+    assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
+
+
+def test_if_saving_the_new_voice_fails_the_sessions_have_already_ended(
+    client, embedder, recovering, voiceprints, monkeypatch
+):
+    # Sessions end before the save: a failure in between leaves the old
+    # voice and no session, never the new voice with old sessions on.
+    import routers.enroll
+
+    for _ in range(config.ENROLL_SAMPLES_REQUIRED - 1):
+        send(client, headers=recovery_session())
+
+    def broken_save(*args, **kwargs):
+        raise RuntimeError("database write failed")
+
+    monkeypatch.setattr(routers.enroll, "save_voiceprint", broken_save)
+    with pytest.raises(RuntimeError):
+        send(client, headers=recovery_session())
+
+    assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
+    assert client.get(STATUS_URL, headers=recovery_session("someone-else")).status_code == 401
+
+
 def test_a_new_recording_must_still_pass_the_checks(client, embedder, recovering, voiceprints):
     # Recovery doesn't loosen enrollment: a replay is turned away as usual.
     embedder.liveness = config.LIVENESS_THRESHOLD - 1.0
