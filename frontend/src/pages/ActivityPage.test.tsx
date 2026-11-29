@@ -95,7 +95,11 @@ describe("Activity", () => {
     renderActivity();
 
     const flagged = (await screen.findByText("Wrong password")).closest("li")!;
-    expect(flagged).toHaveTextContent("Worth a look");
+    // Shown, not only read out, and said once (the dot stays decoration).
+    const [label, ...extra] = within(flagged).getAllByText("Worth a look");
+    expect(extra).toHaveLength(0);
+    expect(label).toBeVisible();
+    expect(label.closest("[aria-hidden='true']")).toBeNull();
     expect(screen.getByText("Secure sign in").closest("li")).not.toHaveTextContent("Worth a look");
   });
 
