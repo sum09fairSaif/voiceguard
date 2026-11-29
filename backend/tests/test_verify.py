@@ -830,6 +830,20 @@ def test_the_voice_verified_token_belongs_to_the_same_sign_in(client, transcribe
     assert token_claims(verified)["jti"] != token_claims(limited)["jti"]
 
 
+def test_the_voice_verified_token_keeps_the_sessions_start(client, transcriber, embedder, enrolled, attempt):
+    # So ending every session that started before a line also ends a check
+    # that finished after it (#236).
+    from datetime import UTC, datetime, timedelta
+
+    limited = create_access_token(USER_ID, started=datetime.now(UTC) - timedelta(minutes=10))
+    transcriber.heard = attempt["passage"]
+
+    verified = submit(client, attempt["id"], headers={"Authorization": f"Bearer {limited}"}).json()["access_token"]
+
+    assert token_claims(verified)["sst"] == token_claims(limited)["sst"]
+    assert token_claims(verified)["sst"] < token_claims(verified)["iat"]
+
+
 # --- Security events (#167) ----------------------------------------------------
 
 

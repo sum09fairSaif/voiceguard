@@ -77,8 +77,8 @@ def revoke_all(revoked: Collection, user_id: str, now: datetime | None = None) -
 
 def is_revoked(revoked: Collection, sid: str, user_id: str | None = None, issued_at: float | None = None) -> bool:
     """True if this session was signed out, or (given the account and when
-    the token was issued) all the account's sessions were ended after it
-    was issued. One database lookup either way."""
+    the session started; security.session_started) all the account's
+    sessions were ended after it started. One database lookup either way."""
     keys = [sid] if user_id is None else [sid, _user_key(user_id)]
     for entry in revoked.find({"_id": {"$in": keys}}):
         if entry["_id"] == sid:
