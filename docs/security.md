@@ -14,11 +14,17 @@ either standard, and the list below isn't a complete baseline.
 | Next release | Merged into `dev`, not yet released to `main` |
 | In review (#n) | Built and tested, in pull request #n |
 | Planned | Tracked as an issue, not built yet |
+| Partly | Covers part of the control; the row says what's missing |
 
 ## Authentication model (NIST SP 800-63B-4)
 
-A sign-in has two factors: **something you know** (a password) and **something you
-are** (your voice, read live).
+A sign-in needs two things: **something you know** (a password) and **something
+you are** (your voice, read live). SP 800-63B-4 only accepts a biometric as part
+of multi-factor authentication when it's bound to a physical authenticator
+(something you have), so under 63B-4 a password plus a voice check is not a
+two-factor sign-in: the voice check is VoiceGuard's own extra check on top of the
+password. The steps below map the parts 63B-4 does cover (the password, email
+codes, sessions and reset links).
 
 1. **Password.** At least 15 characters, up to 72 bytes; no rules about which kinds
    of character it must contain. The whole password is checked against a bundled
@@ -36,7 +42,8 @@ are** (your voice, read live).
    two minutes. Three checks run on the recording: the words match the passage, the
    voice matches the account's voiceprint, and the recording sounds like a live
    person rather than a replay or a synthetic voice. All three must pass; liveness
-   can veto. The answer says only approved or not, never which check failed.
+   can veto. The answer is only approved, rejected, or incomplete (no Voice ID
+   yet), never which check failed, while `VERIFY_CHECK_DETAILS` is off (the default).
    *(Live. A liveness model trained to tell replays from live reads, with a pass
    mark chosen from the team's own recordings, is in review: #232, for #231 and #142.)*
 5. **A voice-verified session.** Only an approved check gives the token that opens
@@ -57,8 +64,10 @@ are** (your voice, read live).
    clears the sign-in lockout. Asking for a link answers the same way whether or
    not the address has an account. *(Live.)*
 
-Voice scores never leave the server (only pass/fail), so they can't be used to
-tune a cloned voice. Recordings are never stored; voiceprints are stored encrypted.
+Voice scores never leave the server (only the decision), so they can't be used to
+tune a cloned voice. This holds while `VERIFY_CHECK_DETAILS` is off, which is the
+default; turned on for testing, the answer includes each check's result and score.
+Recordings are never stored; voiceprints are stored encrypted.
 
 ## Access Control (AC)
 
@@ -67,14 +76,14 @@ tune a cloned voice. Recordings are never stored; voiceprints are stored encrypt
 | AC-3 Access enforcement | Every protected route checks a signed token; the account itself needs a voice-verified one (403 for a password alone) | `security.py` (`get_current_user_id`, `get_verified_user_id`) | `test_tokens.py`, `test_account.py` | Live |
 | AC-7 Unsuccessful logon attempts | Repeated wrong passwords lock that client out of the account; a higher per-account ceiling stops guessing spread over many addresses. Repeated rejected voice checks pause voice checks for the account | `routers/auth.py`, `login_lockout.py`, `voice_attempts.py` | `test_login.py`, `test_login_lockout.py`, `test_verify.py` | Live |
 | AC-9 Previous logon notification | After a full sign-in, the account screen shows when the account last signed in, so a sign-in the user doesn't recognise can be spotted | `routers/account.py` (`GET /api/me`), `pages/AccountPage.tsx` | `test_account.py`, `AccountPage.test.tsx` | Live |
-| AC-9(1) Unsuccessful logons | An Activity screen lists the account's own security events from the last 30 days (what happened and when, never why), including wrong passwords typed for it by anyone, and lockouts | `audit.py`, `GET /api/activity`, `pages/ActivityPage.tsx` | `test_activity.py`, `ActivityPage.test.tsx` | In review #223 |
+| AC-9(1) Unsuccessful logons | An Activity screen lists the account's own security events from the last 30 days (what happened and when, never why), including wrong passwords typed for it by anyone, and lockouts | `audit.py`, `GET /api/activity`, `pages/ActivityPage.tsx` | `test_activity.py`, `ActivityPage.test.tsx` | Partly, in review #223: the control asks for a notice at sign-in; the Activity screen lists the attempts but only when the user opens it |
 | AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py` | `test_sessions.py`, `test_password_reset.py` | Live |
 
 ## Audit and Accountability (AU)
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| AU-2 / AU-3 Event logging and content | Sign-ups, email confirmations, sign-ins (success, failure, lockout), sign-outs, enrollment and voice-check decisions are recorded with a time, the event, a user id hashed with a server key, and a reason word. No emails, addresses, passwords, tokens, audio or scores. The same events go to the analytics service for dashboards | `audit.py` | `test_audit.py` | Live; password resets in the next release (#224) |
+| AU-2 / AU-3 Event logging and content | Sign-ups, email confirmations, sign-ins (success, failure, lockout), sign-outs, enrollment and voice-check decisions are recorded with a time, the event, a user id hashed with a server key, and, where there is one, a reason word (why a sign-in failed or locked, why an enrollment sample was refused, which check decided a voice check). No emails, addresses, passwords, tokens, audio or scores. The same events go to the analytics service for dashboards | `audit.py` | `test_audit.py` | Live; password resets in the next release (#224) |
 | AU-9 Protection of audit information | Records can only hold a fixed set of fields; user ids are hashed with a server key, so they can't be traced back without it | `audit.py` | `test_audit.py` | Live |
 | AU-11 Audit record retention | The database copy is kept 30 days, then deleted automatically. The copy sent to the analytics service (PostHog, when its key is set) follows PostHog's own retention | `audit.py`, `db.py` (TTL index) | `test_audit.py` | Live |
 
@@ -96,7 +105,7 @@ tune a cloned voice. Recordings are never stored; voiceprints are stored encrypt
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| IA-2(1) Multi-factor authentication | Password plus a voice check with liveness; only both together open the account | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Live; the replay-trained liveness model in review #232 |
+| IA-2(2) Multi-factor authentication (non-privileged accounts) | Password plus a voice check with liveness; only both together open the account. Under SP 800-63B-4 a voice match alone doesn't count as a factor (see Authentication model) | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Live; the replay-trained liveness model in review #232 |
 | IA-5 Authenticator management | Voiceprints are set up only right after signing up or confirming the email, and can't be replaced with a password alone. Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_password_reset.py`, `test_email_verification.py` | Live |
 | IA-5(1) Password-based authentication | 15+ characters, no composition rules, whole-password check against common/breached/context words and patterns, reason shown, bcrypt storage | `password_policy.py`, `schemas.py`, `security.py` | `test_password_policy.py`, `test_signup.py` | Live |
 | IA-11 Re-authentication | A voice-verified session lasts 15 minutes, then the voice check is needed again | `security.py` | `test_tokens.py` | Live |
