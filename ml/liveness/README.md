@@ -359,6 +359,34 @@ raw scoring all read through it.
 It halves the error on clean audio and does best in a room, though
 In-the-Wild deepfakes in a room are still close to guessing.
 
+### Fine-tuned XLS-R model
+
+`xlsr-tune` (November 2026), the model the app uses: `xlsr` trained 3 more
+epochs on Kaggle at a third of its learning rates (`--lr 3e-5 --ssl-lr
+3e-6`), adding ASVspoof 2017's physically replayed clips and RawBoost
+device distortions (the training code for both is on
+`feature/231-liveness-retrain`). Training on them from the start
+(`xlsr-rawboost`, 8 epochs) did better on our replays but tripled
+CodecFake's error; starting from `xlsr` kept most of both.
+
+| EER %, clean processed test audio | xlsr-tune | xlsr-rawboost | xlsr |
+|---|---|---|---|
+| Pooled (5,500 clips) | **12.4** | 13.5 | 14.0 |
+| ASVspoof 2019 LA | 9.6 | 9.0 | **8.2** |
+| ASVspoof 2019 PA | **21.6** | 27.0 | 23.0 |
+| ASVspoof 5 | 10.0 | **9.6** | 10.4 |
+| CodecFake | 9.2 | 18.4 | **6.2** |
+| Common Voice (real rejected) | **1.6** | 2.2 | 2.2 |
+| In-the-Wild | 9.8 | **8.8** | 14.6 |
+| ASVspoof 2017 eval, real replays (1,000 clips) | 33.0 | **31.4** | 47.2 |
+
+At the threshold each would run at (below), xlsr-tune lets fewer fakes
+through than xlsr on every set: In-the-Wild 14.4% against 25.8%, CodecFake
+14.6% against 19.2%, ASVspoof 2019 LA 17.0% against 19.6%. It rejects
+slightly more of CodecFake's real clips (3.6% against 0.4%). ASVspoof 2017
+counts only partly: xlsr-tune trained on its training set, though not on
+its eval speakers or most of its devices.
+
 ## Team recordings and the threshold
 
 Four of us recorded ourselves (with written consent) in November 2026: 10
@@ -378,25 +406,35 @@ command). Scores are in `data/team-scores/scores.csv`.
 |---|---|
 | first-try (deployed until #231) | 50 |
 | echo-noise | 58 |
-| **xlsr** | **9** |
+| xlsr | 8.8 |
+| xlsr-rawboost | **2.5** |
+| **xlsr-tune** | 3.8 |
 
 first-try and echo-noise can't tell our replays from our live reads: replays
 often score *higher*. At first-try's threshold of 0.5, 10 of 12 replays
-passed. xlsr separates them, so the app now uses it (#231), with the
-threshold at **1.7**, the lowest that let no `dev` replay through:
+passed. The XLS-R models separate them, so the app now uses xlsr-tune
+(#231), the best of them on the test sets above. Each model has its own
+threshold (`LIVENESS_THRESHOLDS` in `backend/config.py`); xlsr-tune's is
+**1.2**, just above the highest `dev` replay (1.14):
 
-| xlsr at 1.7 | Live reads rejected | Replays passing |
+| Live reads rejected / replays passing | xlsr-tune at 1.2 | xlsr at 1.7 |
 |---|---|---|
-| dev (spk01, spk02) | 3 of 20 | 0 of 6 |
-| test (spk03, spk04) | 1 of 20 | 1 of 6 |
+| dev (spk01, spk02) | 2 of 20 / 0 of 6 | 3 of 20 / 0 of 6 |
+| test (spk03, spk04) | 1 of 20 / 1 of 6 | 1 of 20 / 1 of 6 |
 
-This is a small sample: one clip is 5% of a speaker pair's live reads and
-17% of its replays. Live reads in noisy rooms score lower (median 1.60
-against 2.14), so expect more real people rejected in noisy places. No
-voice clones were recorded, so they're untested against our own voices.
+xlsr-tune's scores sit close together: most live reads score 1.1 to 1.5,
+replays at most 1.2, and at 1.4 it would reject 19 of the 20 `dev` live
+reads. So the threshold has little room either side: check it against
+real sign-ins once it's live (the backend logs every score). This is also
+a small sample: one clip is 5% of a speaker pair's live reads and 17% of
+its replays. With xlsr, live reads in noisy rooms scored lower (median
+1.60 against 2.14), so expect more real people rejected in noisy places.
+No voice clones were recorded, so they're untested against our own voices.
 
 ## Next steps
 
+- Check xlsr-tune's threshold against the scores real sign-ins get (the
+  `liveness` lines in the backend log).
 - Record voice clones of teammates who agree, and check the threshold
   against them.
 - More team recordings, especially in noisy rooms, to choose the threshold

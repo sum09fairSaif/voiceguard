@@ -104,7 +104,7 @@ def test_sign_in_to_account_end_to_end(client, users, challenges, voiceprints, m
             speech_seconds=2.0,
             clipped_share=0.0,
             liveness_model="test",
-            liveness=config.LIVENESS_THRESHOLD + 1.0,
+            liveness=config.LIVENESS_THRESHOLDS["aasist-test"] + 1.0,
         )
     )
 

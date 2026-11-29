@@ -16,8 +16,9 @@ Runs two models on each recording:
 - **Liveness:** a score for whether it's a live person rather than a replay
   or AI voice (`liveness.py`), from a model fine-tuned in `ml/liveness/`.
   The live app uses **XLS-R + AASIST** (`ssl_aasist.py`, copied from
-  `ml/liveness/models/`; weights `liveness-xlsr.pth`, 1.26 GB, uploaded to
-  the Space, not kept in git), chosen on the team's recordings (#231). The
+  `ml/liveness/models/`; weights `liveness-xlsr-tune.pth`, 630 MB in half
+  precision, uploaded to the Space, not kept in git), chosen on the team's
+  recordings (#231). The
   older **AASIST** (`aasist.py`, copied unchanged from the ASVspoof 5
   baseline under the MIT licence in `LICENSE-AASIST`; weights
   `weights/liveness-first-try.pth`, 1.2 MB) is the default when
@@ -70,10 +71,11 @@ at most 1 MB and have at least 0.5 s of sound.
      voice, `clipped_share` the share of samples cut off at full volume
      (0 to 1). The backend uses these to turn away poor enrollment samples.
      `liveness` is the model's raw "real" output: higher means more likely
-     a live person. It isn't a probability, and the backend's
-     `LIVENESS_THRESHOLD` belongs to the model named in `liveness_model`
-     (`aasist-` plus the weights file's name without `liveness-`, e.g.
-     `aasist-xlsr`; 1.7 is for `aasist-xlsr`).
+     a live person. It isn't a probability, so the backend judges it by
+     the threshold for the model named in `liveness_model` (`aasist-` plus
+     the weights file's name without `liveness-`, e.g. `aasist-xlsr-tune`),
+     from `LIVENESS_THRESHOLDS` in `backend/config.py`. A model with no
+     threshold there fails every liveness check.
      It's `null` if the recording has no sound to judge.
    - or `{"error": "..."}`: `unauthorized` (wrong token),
      `service_token_not_set`, `unsupported_format`, `too_large` or
@@ -101,16 +103,16 @@ apt packages in `packages.txt` (ffmpeg) and `requirements.txt`, then runs
    several minutes, and each start downloads the ECAPA model (about 80 MB)
    and XLS-R's config (a few KB); the liveness weights come with the files.
 4. Upload the XLS-R weights to the top of the Space as
-   `liveness-xlsr.pth` (from `ml/liveness/data/models/`, kept outside
+   `liveness-xlsr-tune.pth` (from `ml/liveness/data/models/`, kept outside
    git), e.g. with `hf upload <your-username>/<space-name>
-   liveness-xlsr.pth liveness-xlsr.pth --repo-type space` after `hf auth
-   login` (or the Space's **Files → Add file → Upload files**). In **Settings →
-   Variables and secrets**, add a variable `LIVENESS_WEIGHTS` =
-   `/app/liveness-xlsr.pth`. To go back to the older model, set it to
-   `/app/liveness-first-try.pth` (or delete it), restart the Space, and
-   set the backend's `LIVENESS_THRESHOLD` back to the value for that
-   model (0.5). Change the model before the threshold, never the other way
-   round: 1.7 on the older model rejects about half of real people.
+   liveness-xlsr-tune.pth liveness-xlsr-tune.pth --repo-type space` after
+   `hf auth login` (or the Space's **Files → Add file → Upload files**). In
+   **Settings → Variables and secrets**, add a variable `LIVENESS_WEIGHTS` =
+   `/app/liveness-xlsr-tune.pth`. To go back to the older model, set it to
+   `/app/liveness-first-try.pth` (or delete it) and restart the Space. The
+   backend picks the threshold for whichever model the service reports, so
+   the order doesn't matter; a new weights file needs its threshold added
+   to `LIVENESS_THRESHOLDS` in `backend/config.py` first.
 5. Once it shows **Running**, open `https://<your-username>-<space-name>.hf.space`:
    it shows a one-line page.
 6. In the backend's environment (local `.env` and Render), set
@@ -129,7 +131,7 @@ Needs Python 3.11, ffmpeg on the PATH (or `FFMPEG_BINARY` pointing at it),
 and about 2 GB of free memory with the XLS-R model (450 MB with AASIST).
 Without the `spaces` package (only on Hugging Face) the model runs on the
 CPU. To run the XLS-R model, set `LIVENESS_WEIGHTS` to the path of
-`liveness-xlsr.pth`; without it, the older AASIST model runs.
+`liveness-xlsr-tune.pth`; without it, the older AASIST model runs.
 
 ```
 pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt gradio==6.29.1
