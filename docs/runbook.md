@@ -90,23 +90,25 @@ the setting is removed and the server redeployed again.
 cap already slow this down; the switch stops it outright. Turn it back on once
 the logs are quiet.
 
-**Speech-to-text spend climbing fast.** Pause `voice_checks`, and `enrollment`
-together with `signups` (see above): enrollment samples use the same paid
+**Speech-to-text spend climbing fast.** Pause `voice_checks`, then `signups`,
+then `enrollment` (see above): enrollment samples use the same paid
 speech-to-text and the same daily budget. The daily budget stops paid calls when
 it runs out; pausing stops new ones within 30 seconds (calls already under way
 finish). Check the provider's usage page.
 
 **The daily speech-to-text budget is spent** (`transcription_budget_used_up`).
-Voice checks and enrollment samples answer `503` "try later" until midnight UTC.
-Pause `signups` until then: a new account has only 30 minutes to set up its Voice
+**This locks everyone out of their account until midnight UTC:** voice checks
+and enrollment samples answer `503` "try later", and an account only opens after
+a passed voice check. Tell the team at once; raising `TRANSCRIPTION_DAILY_BUDGET`
+on the server is the only way to restore sign-in sooner. It redeploys, which
+takes a few minutes plus a cold start.
+Meanwhile pause `signups`: a new account has only 30 minutes to set up its Voice
 ID from signing up, or from confirming its email, so anyone who signs up or
-confirms now would miss that window (the `signups` pause holds both). Turn it back
-on after midnight UTC. People who signed up or confirmed their email in the 30 minutes
-before the budget ran out can't set up their Voice ID either, and their window may
-close before midnight. Tell the team; if the spend is acceptable, raising
-`TRANSCRIPTION_DAILY_BUDGET` on the server lets those whose 30 minutes haven't
-run out yet finish. It redeploys, which takes a few minutes plus a cold start, so
-it only helps those with time left.
+confirms now would miss that window (the `signups` pause holds both). `switch.py`
+won't warn here, since the `enrollment` switch is still on. Turn `signups` back
+on after midnight UTC, or as soon as a raised budget is live. People who signed
+up or confirmed in the 30 minutes before the budget ran out can't set up their
+Voice ID either; a raised budget lets those with time left finish.
 
 **The voice model service failing or overloaded** (`voice_check_unavailable`
 for the voice model). Pause `signups`, then `enrollment` (see above; enrollment is
