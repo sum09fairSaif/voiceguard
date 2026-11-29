@@ -133,6 +133,9 @@ def confirm_reset(
         # Another request used the link in the meantime.
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LINK_NOT_USABLE)
     users.update_one({"_id": user["_id"]}, {"$set": {"password_hash": password_hash}})
+    # And again now that it has: a sign-in that read the old password after
+    # the first line started before this one, so it ends too (#236).
+    revoke_all(revoked(), user_id)
     # The account-wide count, and this client's (the one that proved it
     # owns the email). Other clients' counts stay: they may be a guesser's.
     for subject in login_subjects(client_key(request), user["email"]):

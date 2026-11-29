@@ -345,6 +345,33 @@ def test_a_reset_ends_every_session_the_account_had(client, account, outbox):
         assert refused.json()["detail"] == "This sign-in has ended. Please sign in again."
 
 
+def test_a_sign_in_that_read_the_old_password_during_the_reset_ends_too(client, account, outbox, users, monkeypatch):
+    # The bad order (#236): the reset ends every session, then a sign-in
+    # starts and reads the old password, then the reset changes it, then the
+    # sign-in's token is issued. The sign-in started after the first line.
+    import time
+
+    import routers.password_reset
+    from security import create_access_token
+
+    user_id = str(users.find_one({"email": EMAIL})["_id"])
+    real_use_token = routers.password_reset.use_token
+    sign_in_started = {}
+
+    def use_token_while_someone_signs_in(*args, **kwargs):
+        time.sleep(1.1)  # a later whole second than the first line
+        sign_in_started["at"] = datetime.now(UTC)
+        return real_use_token(*args, **kwargs)
+
+    monkeypatch.setattr(routers.password_reset, "use_token", use_token_while_someone_signs_in)
+    ask(client)
+    assert confirm(client, outbox.token()).status_code == 204
+    late_token = create_access_token(user_id, started=sign_in_started["at"])
+
+    refused = client.post("/api/challenge", headers={"Authorization": f"Bearer {late_token}"})
+    assert refused.status_code == 401
+
+
 def test_if_sessions_cant_be_ended_the_password_and_link_stay_as_they_were(client, account, outbox):
     from pymongo.errors import ServerSelectionTimeoutError
 
