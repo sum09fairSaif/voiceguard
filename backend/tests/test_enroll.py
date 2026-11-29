@@ -154,6 +154,7 @@ def test_third_good_sample_creates_the_voiceprint(client, embedder, voiceprints,
         "prompt": None,
         # Nothing more to record once enrolled.
         "can_enroll": False,
+        "replacing": False,
     }
     voiceprint = load_voiceprint(voiceprints, USER_ID)
     assert voiceprint is not None
@@ -965,6 +966,11 @@ def test_a_recovering_session_records_a_new_voice_from_the_start(client, embedde
     assert body["status"] == "not_started"
     assert body["can_enroll"] is True
     assert body["prompt"]
+    assert body["replacing"] is True
+
+
+def test_a_first_enrollment_isnt_replacing(client, embedder):
+    assert client.get(STATUS_URL, headers=signed_in()).json()["replacing"] is False
 
 
 def test_the_old_voice_id_keeps_working_until_the_new_one_is_complete(client, embedder, recovering, voiceprints):

@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ENROLL_MESSAGES, addSample, getEnrollment, startOver, type Enrollment } from "../../api/enroll";
 import { MESSAGES } from "../../api/errors";
@@ -30,6 +30,11 @@ function status(accepted: number, prompt = `amber lantern river ${accepted}`): E
   };
 }
 
+function RecoverStandIn() {
+  const state = useLocation().state as { recoveryEnded?: boolean } | null;
+  return <p>recover screen {state?.recoveryEnded ? "(time ran out)" : ""}</p>;
+}
+
 function renderPage(state?: { recovering: boolean }) {
   render(
     <MemoryRouter initialEntries={[{ pathname: "/enroll", state }]}>
@@ -37,6 +42,7 @@ function renderPage(state?: { recovering: boolean }) {
         <Route path="/enroll" element={<EnrollPage />} />
         <Route path="/signin" element={<p>sign-in screen</p>} />
         <Route path="/verify" element={<p>voice check screen</p>} />
+        <Route path="/recover" element={<RecoverStandIn />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -171,6 +177,35 @@ describe("EnrollPage: recording samples", () => {
     await user.click(screen.getByRole("button", { name: /sign in again/i }));
     expect(screen.getByText("sign-in screen")).toBeInTheDocument();
     expect(isSignedIn()).toBe(false);
+  });
+
+  it("after a reload mid-recovery, still says the new Voice ID replaced the old one", async () => {
+    // No page state from /recover: the server's status says it's a replacement.
+    mockGet.mockResolvedValue({ ...status(2), replacing: true });
+    mockAdd.mockResolvedValue(status(3));
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByText(/sample 3 of 3/i);
+
+    await record(user);
+    await user.click(screen.getByRole("button", { name: /save sample/i }));
+
+    expect(await screen.findByText(/signed out everywhere/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /sign in again/i })).toBeInTheDocument();
+  });
+
+  it("when the time to record a new Voice ID runs out, goes back to recovery instead of done", async () => {
+    mockGet.mockResolvedValue({ ...status(2), replacing: true });
+    mockAdd.mockRejectedValue(apiError(409));
+    renderPage({ recovering: true });
+    const user = userEvent.setup();
+    await screen.findByText(/sample 3 of 3/i);
+
+    await record(user);
+    await user.click(screen.getByRole("button", { name: /save sample/i }));
+
+    expect(await screen.findByText("recover screen (time ran out)")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "One voice. All yours." })).not.toBeInTheDocument();
   });
 
   it("opening it from recovery with a Voice ID already in place shows the usual done screen", async () => {

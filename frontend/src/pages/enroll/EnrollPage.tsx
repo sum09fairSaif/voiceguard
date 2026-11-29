@@ -19,11 +19,13 @@ type Step = "loading" | "intro" | "record" | "done" | "closed";
 // enrolled → done.
 export function EnrollPage() {
   const navigate = useNavigate();
-  // Came from /recover (#20): finishing replaces the old Voice ID.
-  const recovering = (useLocation().state as RecoveringState | null)?.recovering === true;
+  const cameFromRecover = (useLocation().state as RecoveringState | null)?.recovering === true;
   const [replaced, setReplaced] = useState(false);
   const [step, setStep] = useState<Step>("loading");
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
+  // Finishing replaces the old Voice ID (#20): came from /recover, or the
+  // server says so (after a reload, the page's state is gone).
+  const recovering = cameFromRecover || enrollment?.replacing === true;
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
@@ -91,6 +93,11 @@ export function EnrollPage() {
           }}
           onSignedOut={sessionEnded}
           onClosed={() => setStep("closed")}
+          replacing={recovering}
+          onRecoveryEnded={() => {
+            const state: RecoveringState = { recoveryEnded: true };
+            navigate("/recover", { replace: true, state });
+          }}
         />
       )}
       {step === "done" && (

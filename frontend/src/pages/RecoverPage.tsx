@@ -1,6 +1,6 @@
 import { isAxiosError } from "axios";
 import { useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { isWellFormedCode, normalizeCode } from "../api/emailVerification";
 import { describeApiError } from "../api/errors";
 import { confirmRecoveryCode, requestRecoveryCode } from "../api/recovery";
@@ -16,7 +16,8 @@ import { useStillShown } from "../hooks/useStillShown";
 import styles from "./ConfirmEmailPage.module.css";
 
 // What the Voice ID screens read to know a new recording replaces the old one.
-export type RecoveringState = { recovering?: boolean };
+// recoveryEnded: back here because the time to record ran out.
+export type RecoveringState = { recovering?: boolean; recoveryEnded?: boolean };
 
 const BADGE = { src: badgeLock, width: 15.7, height: 19.7 };
 
@@ -27,6 +28,8 @@ export const CODE_NOT_ACCEPTED =
 export const NOT_PAUSED =
   "You can record a new Voice ID once voice checks are paused after failed tries. Try the voice check first.";
 export const NOT_CONFIRMED = "Please confirm your email address first.";
+export const RECOVERY_ENDED =
+  "Your time to record a new Voice ID ran out, so your old one is still in place. Send a new code to try again.";
 
 // No Figma frame of its own: built from the confirm-email screen's parts.
 //
@@ -36,10 +39,11 @@ export const NOT_CONFIRMED = "Please confirm your email address first.";
 // sign in again and pass a voice check with the new voice.
 export function RecoverPage() {
   const navigate = useNavigate();
+  const ended = (useLocation().state as RecoveringState | null)?.recoveryEnded === true;
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState("");
-  const [formError, setFormError] = useState("");
+  const [formError, setFormError] = useState(ended ? RECOVERY_ENDED : "");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState<"" | "sending" | "confirming">("");
   const shown = useStillShown();

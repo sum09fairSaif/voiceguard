@@ -6,7 +6,7 @@ import { confirmRecoveryCode, requestRecoveryCode } from "../api/recovery";
 import { isSignedIn } from "../api/session";
 import { apiError, networkError } from "../test/apiError";
 import { signInForTest } from "../test/session";
-import { CODE_FORMAT, CODE_NOT_ACCEPTED, CODE_SENT, NOT_PAUSED, RecoverPage } from "./RecoverPage";
+import { CODE_FORMAT, CODE_NOT_ACCEPTED, CODE_SENT, NOT_PAUSED, RECOVERY_ENDED, RecoverPage } from "./RecoverPage";
 
 // Never talk to a real server in tests.
 vi.mock("../api/recovery", () => ({ requestRecoveryCode: vi.fn(), confirmRecoveryCode: vi.fn() }));
@@ -18,9 +18,9 @@ function EnrollStandIn() {
   return <p>enroll screen {state?.recovering ? "(recovering)" : ""}</p>;
 }
 
-function renderPage() {
+function renderPage(state?: { recoveryEnded: boolean }) {
   render(
-    <MemoryRouter initialEntries={["/recover"]}>
+    <MemoryRouter initialEntries={[{ pathname: "/recover", state }]}>
       <Routes>
         <Route path="/recover" element={<RecoverPage />} />
         <Route path="/enroll" element={<EnrollStandIn />} />
@@ -56,6 +56,14 @@ describe("RecoverPage", () => {
 
     expect(mockConfirm).toHaveBeenCalledWith("123456");
     expect(await screen.findByText("enroll screen (recovering)")).toBeInTheDocument();
+  });
+
+  it("says why when the time to record ran out, and can send a new code", async () => {
+    mockRequest.mockResolvedValue(undefined);
+    renderPage({ recoveryEnded: true });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(RECOVERY_ENDED);
+    expect(screen.getByRole("button", { name: "Email me a code" })).toBeEnabled();
   });
 
   it("checks the code's format before sending it", async () => {

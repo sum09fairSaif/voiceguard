@@ -258,3 +258,6 @@ class EnrollmentStatus(BaseModel):
     # Whether this session may add samples: only the signup session, or
     # during the one-off grace period (see enrollment_window.py).
     can_enroll: bool
+    # Whether this session is recording a new Voice ID over the old one
+    # (#20), so the app can say so even after a reload.
+    replacing: bool = False

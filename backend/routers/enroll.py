@@ -289,6 +289,7 @@ def _status(
         samples_required=required,
         prompt=issue_prompt(prompts, user_id) if can_enroll else None,
         can_enroll=can_enroll,
+        replacing=replacing,
     )
 
 
