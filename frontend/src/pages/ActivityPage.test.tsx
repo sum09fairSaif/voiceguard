@@ -6,6 +6,7 @@ import { isSignedIn } from "../api/session";
 import { apiError, networkError } from "../test/apiError";
 import { signInForTest } from "../test/session";
 import { ActivityPage } from "./ActivityPage";
+import styles from "./ActivityPage.module.css";
 
 // Never talk to a real server in tests.
 vi.mock("../api/activity", () => ({ getActivity: vi.fn() }));
@@ -95,7 +96,14 @@ describe("Activity", () => {
     renderActivity();
 
     const flagged = (await screen.findByText("Wrong password")).closest("li")!;
-    expect(flagged).toHaveTextContent("Worth a look");
+    // Shown, not only read out, and said once (the dot stays decoration).
+    const [label, ...extra] = within(flagged).getAllByText("Worth a look");
+    expect(extra).toHaveLength(0);
+    expect(label).toBeVisible();
+    // toBeVisible can't see colour or size: check it has the readable style.
+    expect(styles.look).toBeTruthy();
+    expect(label).toHaveClass(styles.look);
+    expect(label.closest("[aria-hidden='true']")).toBeNull();
     expect(screen.getByText("Secure sign in").closest("li")).not.toHaveTextContent("Worth a look");
   });
 
