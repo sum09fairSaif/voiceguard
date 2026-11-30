@@ -251,6 +251,12 @@ Kaggle gives about 30 free GPU hours a week, in sessions of up to 9-12 hours.
    the noise dataset, and the run stops at once on Kaggle if it can't find
    it, rather than spending GPU hours training without it.
 
+9. For wav2vec 2.0 XLS-R + AASIST (`models/ssl_aasist.py`), add `--arch ssl`
+   to `kaggle_pack.py --script-only` (resumes included). Nothing new is
+   uploaded: Kaggle downloads XLS-R (1.2 GB) from Hugging Face, and the run
+   installs `transformers`. It trains with batches of 8, the front end at
+   1e-5 and the new back end at 1e-4, in mixed precision.
+
 If `download.py rirs_noises` says openslr.org's certificate isn't valid
 while a browser opens the site fine, Python's certificate list is out of
 date rather than the site being unsafe: download `rirs_noises.zip` in the
@@ -322,7 +328,8 @@ clips, each with a room echo, noise at 10-20 dB and Opus compression):
 | In-the-Wild fakes passing at threshold 0.0 | 79.7% | 80.3% |
 
 So it does what it was trained for, about half as many live voices wrongly
-rejected in a room, and the app uses it. But neither model separates fakes
+rejected in a room. (It was never deployed: on the team's recordings, below,
+it did worse than first-try.) But neither model separates fakes
 from real speech once room noise is added (EER 40-50%, near guessing). The
 echoes here come from the same RIRS_NOISES rooms used in training, so its
 numbers are if anything optimistic. Next: a model with a self-supervised
@@ -336,13 +343,102 @@ libsndfile 1.2.0 read them. So `validate.read_audio` decodes a FLAC file that
 soundfile can't read again with miniaudio, and validation, preprocessing and
 raw scoring all read through it.
 
+### XLS-R model
+
+`xlsr` (November 2026): wav2vec 2.0 XLS-R + AASIST (`models/ssl_aasist.py`,
+`--arch ssl`), 8 epochs on Kaggle with room echo and noise. Its weights are
+1.26 GB against AASIST's 1.2 MB.
+
+| EER % | xlsr | echo-noise | first-try |
+|---|---|---|---|
+| Clean processed test audio, pooled (5,500 clips) | **14.0** | 29.0 | 27.3 |
+| In-the-Wild, clean | **14.6** | 25.4 | 22.4 |
+| Room audio, pooled (2,700 clips) | **32.6** | 40.1 | 45.8 |
+| Room audio, In-the-Wild | 43.0 | 43.7 | 49.3 |
+
+It halves the error on clean audio and does best in a room, though
+In-the-Wild deepfakes in a room are still close to guessing.
+
+### Fine-tuned XLS-R model
+
+`xlsr-tune` (November 2026), the model the app uses: `xlsr` trained 3 more
+epochs on Kaggle at a third of its learning rates (`--lr 3e-5 --ssl-lr
+3e-6`), adding ASVspoof 2017's physically replayed clips and RawBoost
+device distortions (the training code for both is on
+`feature/231-liveness-retrain`). Training on them from the start
+(`xlsr-rawboost`, 8 epochs) did better on our replays but tripled
+CodecFake's error; starting from `xlsr` kept most of both.
+
+| EER %, clean processed test audio | xlsr-tune | xlsr-rawboost | xlsr |
+|---|---|---|---|
+| Pooled (5,500 clips) | **12.4** | 13.5 | 14.0 |
+| ASVspoof 2019 LA | 9.6 | 9.0 | **8.2** |
+| ASVspoof 2019 PA | **21.6** | 27.0 | 23.0 |
+| ASVspoof 5 | 10.0 | **9.6** | 10.4 |
+| CodecFake | 9.2 | 18.4 | **6.2** |
+| Common Voice (real rejected) | **1.6** | 2.2 | 2.2 |
+| In-the-Wild | 9.8 | **8.8** | 14.6 |
+| ASVspoof 2017 eval, real replays (1,000 clips) | 33.0 | **31.4** | 47.2 |
+
+At the threshold each would run at (below), xlsr-tune lets fewer fakes
+through than xlsr on every set: In-the-Wild 14.4% against 25.8%, CodecFake
+14.6% against 19.2%, ASVspoof 2019 LA 17.0% against 19.6%. It rejects
+slightly more of CodecFake's real clips (3.6% against 0.4%). ASVspoof 2017
+counts only partly: xlsr-tune trained on its training set, though not on
+its eval speakers or most of its devices.
+
+## Team recordings and the threshold
+
+Four of us recorded ourselves (with written consent) in November 2026: 10
+live reads each (a few in noisy rooms) and 3 replays, a live read played
+back through a phone or laptop speaker and recorded again. 40 live and 12
+replays, as WAV and M4A from our own devices, in `data/raw/team/` (see
+`sources/team.py`). spk01 and spk02 are the `dev` split, where the
+threshold is chosen; spk03 and spk04 are `test`, to check it on voices it
+wasn't chosen on.
+
+Each clip was scored as the live check scores it: decoded by the model
+service's ffmpeg command, prepared by its `liveness.prepare()`, and the
+lowest window's score kept, by `score_team.py` (its docstring has the
+command). Scores are in `data/team-scores/scores.csv`.
+
+| Model | EER %, all 52 clips |
+|---|---|
+| first-try (deployed until #231) | 50 |
+| echo-noise | 58 |
+| xlsr | 8.8 |
+| xlsr-rawboost | **2.5** |
+| **xlsr-tune** | 3.8 |
+
+first-try and echo-noise can't tell our replays from our live reads: replays
+often score *higher*. At first-try's threshold of 0.5, 10 of 12 replays
+passed. The XLS-R models separate them, so the app now uses xlsr-tune
+(#231), the best of them on the test sets above. Each model has its own
+threshold (`LIVENESS_THRESHOLDS` in `backend/config.py`); xlsr-tune's is
+**1.2**, just above the highest `dev` replay (1.14):
+
+| Live reads rejected / replays passing | xlsr-tune at 1.2 | xlsr at 1.7 |
+|---|---|---|
+| dev (spk01, spk02) | 2 of 20 / 0 of 6 | 3 of 20 / 0 of 6 |
+| test (spk03, spk04) | 1 of 20 / 1 of 6 | 1 of 20 / 1 of 6 |
+
+xlsr-tune's scores sit close together: most live reads score 1.1 to 1.5,
+replays at most 1.2, and at 1.4 it would reject 19 of the 20 `dev` live
+reads. So the threshold has little room either side: check it against
+real sign-ins once it's live (the backend logs every score). This is also
+a small sample: one clip is 5% of a speaker pair's live reads and 17% of
+its replays. With xlsr, live reads in noisy rooms scored lower (median
+1.60 against 2.14), so expect more real people rejected in noisy places.
+No voice clones were recorded, so they're untested against our own voices.
+
 ## Next steps
 
-- Train with room echo and noise once RIRS_NOISES can be downloaded.
-- Team recordings (live and replayed), to test against our own microphones.
-- Try a stronger front end (wav2vec 2.0 + AASIST), which generalises much
-  better in published results but is heavier to train and host.
-- Add the liveness check to the model service and `/api/verify`.
+- Check xlsr-tune's threshold against the scores real sign-ins get (the
+  `liveness` lines in the backend log).
+- Record voice clones of teammates who agree, and check the threshold
+  against them.
+- More team recordings, especially in noisy rooms, to choose the threshold
+  more precisely.
 
 ## Tests
 

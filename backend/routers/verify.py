@@ -116,7 +116,7 @@ def verify(
         except ValueError as exc:
             # Sizes differ: the service is running a different model.
             raise IdentityUnavailable("The embedding doesn't match the voiceprint's model.") from exc
-        liveness = check_liveness(embedding.liveness)
+        liveness = check_liveness(embedding.liveness, embedding.liveness_model)
         # The scores stay on the server (see VerifyResponse); log them so
         # the thresholds can be tuned from real attempts.
         logger.info(
