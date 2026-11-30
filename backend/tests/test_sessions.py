@@ -86,6 +86,66 @@ def test_signing_out_also_ends_the_voice_verified_token(client, users):
     assert client.get("/api/me", headers=bearer(verified)).status_code == 401
 
 
+# --- Ending every session goes by when the session started (#236) -------------
+
+
+def test_a_sign_in_token_says_when_its_session_started():
+    started = datetime.now(UTC) - timedelta(minutes=3)
+
+    token = claims(create_access_token(str(ObjectId()), started=started))
+
+    assert token["sst"] == int(started.timestamp())
+    assert token["sst"] <= token["iat"]
+
+
+def test_a_verified_token_issued_after_the_line_ends_if_its_session_started_before(client, users, revoked):
+    from sessions import revoke_all
+
+    sign_in(client, users)
+    user_id = str(users.find_one({"email": "sam@example.com"})["_id"])
+    now = datetime.now(UTC)
+    limited = create_access_token(user_id, started=now - timedelta(minutes=10))
+    started = claims(limited)["sst"]
+    # The line falls after the session started; the voice check finishes
+    # (and its token is issued) after the line.
+    revoke_all(revoked, user_id, now=now - timedelta(minutes=5))
+    verified = create_verified_token(user_id, claims(limited)["sid"], started)
+
+    assert claims(verified)["iat"] > started
+    assert client.get("/api/me", headers=bearer(verified)).status_code == 401
+
+
+def test_a_session_that_started_after_the_line_is_unaffected(client, users, revoked):
+    from sessions import revoke_all
+
+    limited = sign_in(client, users)
+    user_id = claims(limited)["sub"]
+    revoke_all(revoked, user_id, now=datetime.now(UTC) - timedelta(minutes=5))
+
+    assert client.post("/api/challenge", headers=bearer(limited)).status_code == 201
+
+
+def test_a_token_from_before_sessions_carried_a_start_falls_back_to_its_issue_time(client, users, revoked):
+    from sessions import revoke_all
+
+    sign_in(client, users)
+    user_id = str(users.find_one({"email": "sam@example.com"})["_id"])
+    old_style = jwt.encode(
+        {
+            "sub": user_id, "sid": "old-session", "jti": "j1", "scope": "pending", "amr": ["pwd"],
+            "iss": config.JWT_ISSUER, "aud": config.JWT_AUDIENCE,
+            "iat": datetime.now(UTC) - timedelta(minutes=2), "exp": datetime.now(UTC) + timedelta(minutes=30),
+        },
+        config.JWT_SECRET,
+        algorithm=config.JWT_ALGORITHM,
+    )
+    assert client.post("/api/challenge", headers=bearer(old_style)).status_code == 201
+
+    revoke_all(revoked, user_id, now=datetime.now(UTC) - timedelta(minutes=1))
+
+    assert client.post("/api/challenge", headers=bearer(old_style)).status_code == 401
+
+
 def test_signing_out_with_the_verified_token_ends_the_limited_one_too(client, users):
     limited = sign_in(client, users)
     verified = create_verified_token(claims(limited)["sub"], claims(limited)["sid"])

@@ -29,12 +29,24 @@ type Props = {
   onSignedOut: () => void;
   // The server says this session can't record a Voice ID (403).
   onClosed: () => void;
+  // Recording a new Voice ID over the old one (#20)...
+  replacing?: boolean;
+  // ...and the time to do it ran out (409): the old one is still in place.
+  onRecoveryEnded?: () => void;
 };
 
 // Figma 19:246 "Record voice": step 2 of enrollment. The user reads a phrase
 // and sends it as one sample, until the backend has enough to build the
 // voiceprint. Each recording is sent once and not kept.
-export function EnrollRecord({ enrollment, onChange, onEnrolled, onSignedOut, onClosed }: Props) {
+export function EnrollRecord({
+  enrollment,
+  onChange,
+  onEnrolled,
+  onSignedOut,
+  onClosed,
+  replacing = false,
+  onRecoveryEnded,
+}: Props) {
   const recorder = useRecorder();
   const [busy, setBusy] = useState<"" | "sending" | "phrase" | "restart">("");
   const [error, setError] = useState("");
@@ -80,7 +92,9 @@ export function EnrollRecord({ enrollment, onChange, onEnrolled, onSignedOut, on
         return;
       }
       if (isAlreadyEnrolled(err)) {
-        onEnrolled();
+        // While replacing, a 409 means the time ran out, not that it's done.
+        if (replacing && onRecoveryEnded) onRecoveryEnded();
+        else onEnrolled();
         return;
       }
       if (isEnrollmentClosed(err)) {
