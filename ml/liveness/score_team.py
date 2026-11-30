@@ -3,8 +3,8 @@
 Each clip in data/raw/team/metadata.csv (see sources/team.py) is decoded by
 the model service's own ffmpeg command (model-service/app.py), prepared by
 its liveness.prepare(), and scored window by window; the lowest window
-counts, as in the app. This is what the backend's LIVENESS_THRESHOLD is
-chosen on.
+counts, as in the app. This is what each model's threshold in the backend
+(LIVENESS_THRESHOLDS in backend/config.py) is chosen on.
 
     python score_team.py --model xlsr=data/models/xlsr.pth --model first-try=data/models/first-try.pth
 
