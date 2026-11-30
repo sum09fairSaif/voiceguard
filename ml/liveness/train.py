@@ -171,10 +171,12 @@ def main() -> None:
         pd.DataFrame([result]).to_csv(log, mode="a", header=not log.exists(), index=False)
         if result["dev_eer"] < best:
             best = result["dev_eer"]
-            torch.save(model.state_dict(), run / "best.pth")
+            # Under a temporary name first, like last.pth below, so a stop
+            # mid-save can't leave a broken best.pth.
+            torch.save(model.state_dict(), run / "best.partial")
+            (run / "best.partial").replace(run / "best.pth")
             print(f"  new best: {best:.2f}%")
-        # Saved last, and under a temporary name first, so a stop mid-save
-        # can't leave a broken last.pth.
+        # Saved last, so a resumed run never records a best.pth it doesn't have.
         state = {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                  "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(), "epoch": epoch, "best": best}
         torch.save(state, run / "last.partial")
