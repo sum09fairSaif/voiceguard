@@ -275,6 +275,13 @@ Kaggle gives about 30 free GPU hours a week, in sessions of up to 9-12 hours.
     `kaggle datasets create -p data/kaggle/extra` (about 0.2 GB). Add
     `--extra` to `kaggle_pack.py --script-only` to train with it, and
     `--rawboost` for RawBoost.
+11. To fine-tune a model of ours rather than train from scratch, add
+    `--init <weights.pth>` (e.g. `data/runs/xlsr/best.pth`) to
+    `kaggle_pack.py --script-only`. It packs the weights into
+    `data/kaggle/init/` to upload once with `kaggle datasets create -p
+    data/kaggle/init`. Use lower learning rates too, e.g. `--lr 3e-5
+    --ssl-lr 3e-6` (how `xlsr-tune` was made, with `--epochs 3 --extra
+    --rawboost`).
 
 If `download.py rirs_noises` says openslr.org's certificate isn't valid
 while a browser opens the site fine, Python's certificate list is out of
@@ -383,8 +390,7 @@ In-the-Wild deepfakes in a room are still close to guessing.
 `xlsr-tune` (November 2026), the model the app uses: `xlsr` trained 3 more
 epochs on Kaggle at a third of its learning rates (`--lr 3e-5 --ssl-lr
 3e-6`), adding ASVspoof 2017's physically replayed clips and RawBoost
-device distortions (the training code for both is on
-`feature/231-liveness-retrain`). Training on them from the start
+device distortions (step 11 above). Training on them from the start
 (`xlsr-rawboost`, 8 epochs) did better on our replays but tripled
 CodecFake's error; starting from `xlsr` kept most of both.
 
