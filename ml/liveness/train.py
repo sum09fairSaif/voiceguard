@@ -70,7 +70,7 @@ def main() -> None:
     parser.add_argument("--name", required=True, help="folder under data/runs/")
     parser.add_argument("--arch", choices=["aasist", "ssl"], default="aasist",
                         help="aasist: AASIST alone; ssl: wav2vec 2.0 XLS-R + AASIST")
-    parser.add_argument("--init", type=Path, help="checkpoint to start from (AASIST only)")
+    parser.add_argument("--init", type=Path, help="checkpoint to start from (needed for AASIST)")
     parser.add_argument("--resume", action="store_true", help="carry on from data/runs/<name>/last.pth")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     parser.add_argument("--epochs", type=int, default=10)
@@ -82,6 +82,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8, help="DataLoader processes")
     parser.add_argument("--noise-dir", type=Path, help=f"default: <data-dir>/{NOISE_DIR}")
     parser.add_argument("--no-noise", action="store_true", help="skip reverb and noise (codecs still apply)")
+    parser.add_argument("--rawboost", action="store_true", help="add RawBoost device distortions (augment.py)")
     parser.add_argument("--out-dir", type=Path, help="where runs go; default: <data-dir>/runs")
     parser.add_argument("--max-hours", type=float, help="stop after the last epoch that fits in this time")
     parser.add_argument("--seed", type=int, default=0)
@@ -131,9 +132,9 @@ def main() -> None:
 
     train = load_split(args.data_dir, "train")
     dev = even_sample(load_split(args.data_dir, "dev"), args.dev_per_group)
-    augment = Augmenter(None if args.no_noise else args.noise_dir or args.data_dir / NOISE_DIR)
+    augment = Augmenter(None if args.no_noise else args.noise_dir or args.data_dir / NOISE_DIR, rawboost=args.rawboost)
     print(f"{device}; {len(train)} train clips; {len(dev)} dev clips; "
-          f"{len(augment.rirs)} room echoes, {len(augment.noises)} noises")
+          f"{len(augment.rirs)} room echoes, {len(augment.noises)} noises, RawBoost {'on' if args.rawboost else 'off'}")
     dev_loader = DataLoader(ClipDataset(dev, args.data_dir), batch_size=args.batch, num_workers=args.workers)
     loss_fn = torch.nn.CrossEntropyLoss()
 
@@ -170,10 +171,12 @@ def main() -> None:
         pd.DataFrame([result]).to_csv(log, mode="a", header=not log.exists(), index=False)
         if result["dev_eer"] < best:
             best = result["dev_eer"]
-            torch.save(model.state_dict(), run / "best.pth")
+            # Under a temporary name first, like last.pth below, so a stop
+            # mid-save can't leave a broken best.pth.
+            torch.save(model.state_dict(), run / "best.partial")
+            (run / "best.partial").replace(run / "best.pth")
             print(f"  new best: {best:.2f}%")
-        # Saved last, and under a temporary name first, so a stop mid-save
-        # can't leave a broken last.pth.
+        # Saved last, so a resumed run never records a best.pth it doesn't have.
         state = {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                  "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(), "epoch": epoch, "best": best}
         torch.save(state, run / "last.partial")
