@@ -1117,7 +1117,7 @@ def test_a_new_recording_must_still_pass_the_checks(client, embedder, recovering
     assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
 
 
-def test_a_sign_in_that_started_during_the_replacement_ends_too(client, embedder, recovering, monkeypatch):
+def test_a_sign_in_that_started_during_the_replacement_ends_too(client, embedder, recovering, revoked, monkeypatch):
     # The bad order (#236): the replacement ends every session, then someone
     # signs in (and could be checked against the old voice), then the new
     # voice is saved. The sign-in started after the first line.
@@ -1131,6 +1131,12 @@ def test_a_sign_in_that_started_during_the_replacement_ends_too(client, embedder
     def save_while_someone_signs_in(*args, **kwargs):
         time.sleep(1.1)  # a later whole second than the first line
         sign_in_started["at"] = datetime.now(UTC)
+        # The precondition, checked rather than assumed (e.g. if the clock
+        # moved back): this sign-in must start after the first line, or the
+        # first line alone would end it and the test would prove nothing.
+        line = revoked.find_one({"_id": f"user:{USER_ID}"})["before"]
+        line = line if line.tzinfo else line.replace(tzinfo=UTC)
+        assert int(sign_in_started["at"].timestamp()) > line.timestamp()
         return real_save(*args, **kwargs)
 
     monkeypatch.setattr(routers.enroll, "save_voiceprint", save_while_someone_signs_in)
