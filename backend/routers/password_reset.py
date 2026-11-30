@@ -8,6 +8,7 @@ from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pymongo.collection import Collection
+from pymongo.errors import PyMongoError
 
 import config
 from audit import track
@@ -134,8 +135,14 @@ def confirm_reset(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LINK_NOT_USABLE)
     users.update_one({"_id": user["_id"]}, {"$set": {"password_hash": password_hash}})
     # And again now that it has: a sign-in that read the old password after
-    # the first line started before this one, so it ends too (#236).
-    revoke_all(revoked(), user_id)
+    # the first line started before this one, so it ends too (#236). The
+    # password has already changed, so a failure here is logged and the
+    # reset carries on: the user gets their answer and the lockout clears.
+    # Every session from before the reset already ended at the first line.
+    try:
+        revoke_all(revoked(), user_id)
+    except PyMongoError:
+        logger.exception("password_reset_second_revoke_failed user=%s", user_id)
     # The account-wide count, and this client's (the one that proved it
     # owns the email). Other clients' counts stay: they may be a guesser's.
     for subject in login_subjects(client_key(request), user["email"]):

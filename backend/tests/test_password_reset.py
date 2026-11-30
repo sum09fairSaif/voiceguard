@@ -425,6 +425,47 @@ def test_if_sessions_cant_be_ended_the_password_and_link_stay_as_they_were(clien
     assert login(client, NEW).status_code == 200
 
 
+def test_if_the_second_sign_out_fails_the_reset_still_completes(
+    client, account, outbox, revoked, login_failures, monkeypatch, caplog
+):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from sessions import revoked_sessions
+
+    class FailsTheSecondTime:
+        """The database drops out between the two sign-outs."""
+
+        calls = 0
+
+        def update_one(self, *args, **kwargs):
+            FailsTheSecondTime.calls += 1
+            if FailsTheSecondTime.calls == 2:
+                raise ServerSelectionTimeoutError("database unreachable")
+            return revoked.update_one(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(revoked, name)
+
+    old_session = login(client, OLD).json()["access_token"]
+    monkeypatch.setattr(config, "LOGIN_ACCOUNT_MAX_FAILURES", config.LOGIN_MAX_FAILURES)
+    for _ in range(config.LOGIN_MAX_FAILURES):
+        login(client, "wrong-password-again")
+    ask(client)
+    flaky = FailsTheSecondTime()
+    app.dependency_overrides[revoked_sessions] = lambda: lambda: flaky
+
+    with caplog.at_level(logging.ERROR, logger="voiceguard.auth"):
+        assert confirm(client, outbox.token()).status_code == 204
+
+    assert FailsTheSecondTime.calls == 2
+    assert "password_reset_second_revoke_failed" in caplog.text
+    # The reset still finished: lockout cleared, new password works.
+    assert login_failures.count_documents({"locked_until": {"$exists": True}}) == 0
+    assert login(client, NEW).status_code == 200
+    # The first sign-out worked, so the session from before still ended.
+    assert client.post("/api/challenge", headers={"Authorization": f"Bearer {old_session}"}).status_code == 401
+
+
 # --- Ending every session of an account -----------------------------------------------
 
 
