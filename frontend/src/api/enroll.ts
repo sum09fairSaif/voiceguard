@@ -12,6 +12,9 @@ export type Enrollment = {
   // (or during a one-off grace period). Missing from an older backend,
   // which allowed it.
   can_enroll?: boolean;
+  // Whether this session is recording a new Voice ID over the old one (#20).
+  // Missing from an older backend.
+  replacing?: boolean;
 };
 
 export async function getEnrollment(): Promise<Enrollment> {
