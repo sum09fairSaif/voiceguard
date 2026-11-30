@@ -44,8 +44,9 @@ codes, sessions and reset links).
    person rather than a replay or a synthetic voice. All three must pass; liveness
    can veto. The answer is only approved, rejected, or incomplete (no Voice ID
    yet), never which check failed, while `VERIFY_CHECK_DETAILS` is off (the default).
-   *(Live. A liveness model trained to tell replays from live reads, with a pass
-   mark chosen from the team's own recordings, is in the next release: #232, for #231 and #142.)*
+   *(Live. Each liveness model has its own pass mark, chosen from the team's own
+   recordings (#232, for #142); the model trained to tell replays from live reads
+   applies once the model service runs it (#231).)*
 5. **A voice-verified session.** Only an approved check gives the token that opens
    the account (15 minutes). It records both factors (`amr: ["pwd", "voice"]`).
    *(Live.)*
@@ -58,10 +59,10 @@ codes, sessions and reset links).
    never opens the account, which still needs a voice check with the new Voice
    ID, so email never stands in for a factor. The old voiceprint keeps working
    until the new one is complete; then every session ends and the owner is told
-   by email. *(Next release: #234, for #20.)*
+   by email. *(Live: #234, for #20.)*
 7. **Where the session is kept.** The server sets the session as an HttpOnly,
-   Secure, SameSite=Strict cookie, so page scripts can't read it. *(Live on the
-   server; the app relying on the cookie alone is in the next release, #192 for #102.)*
+   Secure, SameSite=Strict cookie, so page scripts can't read it, and the app
+   relies on the cookie alone. *(Live.)*
 8. **Signing out** ends the whole sign-in on the server: both of its tokens stop
    working everywhere. *(Live.)*
 9. **Forgotten password.** A single-use reset link is emailed to the account's
@@ -82,14 +83,14 @@ Recordings are never stored; voiceprints are stored encrypted.
 | AC-3 Access enforcement | Every protected route checks a signed token; the account itself needs a voice-verified one (403 for a password alone) | `security.py` (`get_current_user_id`, `get_verified_user_id`) | `test_tokens.py`, `test_account.py` | Live |
 | AC-7 Unsuccessful logon attempts | Repeated wrong passwords lock that client out of the account; a higher per-account ceiling stops guessing spread over many addresses. Repeated rejected voice checks pause voice checks for the account | `routers/auth.py`, `login_lockout.py`, `voice_attempts.py` | `test_login.py`, `test_login_lockout.py`, `test_verify.py` | Live |
 | AC-9 Previous logon notification | After a full sign-in, the account screen shows when the account last signed in, so a sign-in the user doesn't recognise can be spotted | `routers/account.py` (`GET /api/me`), `pages/AccountPage.tsx` | `test_account.py`, `AccountPage.test.tsx` | Live |
-| AC-9(1) Unsuccessful logons | An Activity screen lists the account's own security events from the last 30 days (what happened and when, never why), including wrong passwords typed for it by anyone, and lockouts | `audit.py`, `GET /api/activity`, `pages/ActivityPage.tsx` | `test_activity.py`, `ActivityPage.test.tsx` | Partly, next release (#223): the control asks for a notice at sign-in; the Activity screen lists the attempts but only when the user opens it |
-| AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had, and so does replacing the Voice ID | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py`, `routers/enroll.py` | `test_sessions.py`, `test_password_reset.py`, `test_enroll.py` | Live; ending sessions on a Voice ID replacement in the next release (#234) |
+| AC-9(1) Unsuccessful logons | An Activity screen lists the account's own security events from the last 30 days (what happened and when, never why), including wrong passwords typed for it by anyone, and lockouts | `audit.py`, `GET /api/activity`, `pages/ActivityPage.tsx` | `test_activity.py`, `ActivityPage.test.tsx` | Partly: the control asks for a notice at sign-in; the Activity screen lists the attempts but only when the user opens it |
+| AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had, and so does replacing the Voice ID | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py`, `routers/enroll.py` | `test_sessions.py`, `test_password_reset.py`, `test_enroll.py` | Live |
 
 ## Audit and Accountability (AU)
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| AU-2 / AU-3 Event logging and content | Sign-ups, email confirmations, sign-ins (success, failure, lockout), sign-outs, enrollment and voice-check decisions are recorded with a time, the event, a user id hashed with a server key, and, where there is one, a reason word (why a sign-in failed or locked, why an enrollment sample was refused, which check decided a voice check). No emails, addresses, passwords, tokens, audio or scores. The same events go to the analytics service for dashboards | `audit.py` | `test_audit.py` | Live; password resets in the next release (#224) |
+| AU-2 / AU-3 Event logging and content | Sign-ups, email confirmations, sign-ins (success, failure, lockout), sign-outs, password reset requests and resets, enrollment and voice-check decisions are recorded with a time, the event, a user id hashed with a server key, and, where there is one, a reason word (why a sign-in failed or locked, why an enrollment sample was refused, which check decided a voice check). No emails, addresses, passwords, tokens, audio or scores. The same events go to the analytics service for dashboards | `audit.py` | `test_audit.py` | Live |
 | AU-9 Protection of audit information | Records can only hold a fixed set of fields; user ids are hashed with a server key, so they can't be traced back without it | `audit.py` | `test_audit.py` | Live |
 | AU-11 Audit record retention | The database copy is kept 30 days, then deleted automatically. The copy sent to the analytics service (PostHog, when its key is set) follows PostHog's own retention | `audit.py`, `db.py` (TTL index) | `test_audit.py` | Live |
 
@@ -105,14 +106,14 @@ Recordings are never stored; voiceprints are stored encrypted.
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| CP-2 Contingency plan | A runbook covers where to look, pausing parts of the app, rotating each secret and who to tell | `docs/runbook.md` | n/a | Live; updates in the next release (#216, #230) |
+| CP-2 Contingency plan | A runbook covers where to look, pausing parts of the app, rotating each secret and who to tell | `docs/runbook.md` | n/a | Live |
 
 ## Identification and Authentication (IA)
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| IA-2(2) Multi-factor authentication (non-privileged accounts) | Password plus a voice check with liveness; only both together open the account. Under SP 800-63B-4 a voice match alone doesn't count as a factor (see Authentication model) | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Live; the replay-trained liveness model in the next release (#232) |
-| IA-5 Authenticator management | Voiceprints are set up only right after signing up or confirming the email, and can't be replaced with a password alone: after repeated rejected voice checks, a new one needs the signed-in session plus a code emailed to the account's address; the old voiceprint works until the new one is complete, then every session ends and the owner is emailed. Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `recovery.py`, `routers/recovery.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_recovery.py`, `test_password_reset.py`, `test_email_verification.py` | Live; replacing a Voice ID after repeated failures in the next release (#234) |
+| IA-2(2) Multi-factor authentication (non-privileged accounts) | Password plus a voice check with liveness; only both together open the account. Under SP 800-63B-4 a voice match alone doesn't count as a factor (see Authentication model) | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Live; the replay-trained liveness model once the model service runs it (#231) |
+| IA-5 Authenticator management | Voiceprints are set up only right after signing up or confirming the email, and can't be replaced with a password alone: after repeated rejected voice checks, a new one needs the signed-in session plus a code emailed to the account's address; the old voiceprint works until the new one is complete, then every session ends and the owner is emailed. Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `recovery.py`, `routers/recovery.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_recovery.py`, `test_password_reset.py`, `test_email_verification.py` | Live |
 | IA-5(1) Password-based authentication | 15+ characters, no composition rules, whole-password check against common/breached/context words and patterns, reason shown, bcrypt storage | `password_policy.py`, `schemas.py`, `security.py` | `test_password_policy.py`, `test_signup.py` | Live |
 | IA-11 Re-authentication | A voice-verified session lasts 15 minutes, then the voice check is needed again | `security.py` | `test_tokens.py` | Live |
 
@@ -120,7 +121,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| IR-4 Incident handling | Sign-ups, voice checks and enrollment can each be paused within 30 seconds, without a redeploy; each change records who and why | `switches.py`, `scripts/switch.py` | `test_switches.py`, `test_switch_script.py` | Live; pausing sign-ups also pauses email confirmation in the next release (#226, for #217) |
+| IR-4 Incident handling | Sign-ups, voice checks and enrollment can each be paused within 30 seconds, without a redeploy (pausing sign-ups also pauses email confirmation); each change records who and why | `switches.py`, `scripts/switch.py` | `test_switches.py`, `test_switch_script.py` | Live |
 | IR-8 Incident response plan | The runbook, plus a team rota kept outside the repo | `docs/runbook.md` | n/a | Live |
 
 ## Risk Assessment (RA)
@@ -143,7 +144,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 | SC-8 Transmission confidentiality | HTTPS only: the hosting platforms terminate TLS, the frontend's host (Vercel) sends HSTS by default (two years), and the page upgrades any plain request. The API's host doesn't send HSTS | Hosting; `frontend/vercel.json` (the upgrade) | `securityHeaders.test.ts` (the upgrade); HSTS checked by hand on the live site | Live |
 | SC-13 Cryptographic protection | bcrypt for passwords, HMAC-SHA256 signed tokens, Fernet (AES-128-CBC + HMAC) for stored voiceprints, SHA-256 hashes for reset links | `security.py`, `voiceprints.py`, `password_reset.py` | `test_signup.py`, `test_tokens.py`, `test_voiceprints.py`, `test_password_reset.py` | Live |
 | SC-18 Mobile code | A Content Security Policy lets the page run only its own scripts, and connect only to our API and the analytics ingest address; it can't be framed by another site | `frontend/vercel.json` | `securityHeaders.test.ts` | Live |
-| SC-23 Session authenticity | Tokens are signed and carry an id, a session id, an issuer and an audience; any edit breaks the signature; signed-out sessions, and those of deleted accounts, are refused. The session cookie is HttpOnly, Secure and SameSite=Strict | `security.py`, `sessions.py`, `session_cookie.py` | `test_tokens.py`, `test_sessions.py`, `test_cookie_session.py` | Live; the app relying on the cookie alone in the next release (#192) |
+| SC-23 Session authenticity | Tokens are signed and carry an id, a session id, an issuer and an audience; any edit breaks the signature; signed-out sessions, and those of deleted accounts, are refused. The session cookie is HttpOnly, Secure and SameSite=Strict | `security.py`, `sessions.py`, `session_cookie.py` | `test_tokens.py`, `test_sessions.py`, `test_cookie_session.py` | Live |
 | SC-28 Protection of information at rest | Voiceprints are encrypted; recordings are never stored; passwords are hashed | `voiceprints.py`, `audio_upload.py` | `test_voiceprints.py`, `test_enroll.py` | Live |
 
 ## System and Information Integrity (SI)
@@ -151,14 +152,13 @@ Recordings are never stored; voiceprints are stored encrypted.
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
 | SI-4 System monitoring | Security events feed an analytics dashboard; front-end errors and the sign-up → voice-check funnel are reported under a keyed stand-in id, never the account id, with session recording off and nothing sent when the browser asks not to be tracked | `audit.py`, `frontend/src/posthog.ts` | `test_audit.py`, `posthog.test.ts` | Live |
-| SI-4(5) System-generated alerts | An outside monitor checks `/health` every 5 minutes and emails an alert when the API stops answering and when it's back; a scheduled GitHub check opens an "API is down" issue as a backup | UptimeRobot, `.github/workflows/uptime.yml` | `test_uptime_check.py` | Live; documented in the next release (#230) |
+| SI-4(5) System-generated alerts | An outside monitor checks `/health` every 5 minutes and emails an alert when the API stops answering and when it's back; a scheduled GitHub check opens an "API is down" issue as a backup | UptimeRobot, `.github/workflows/uptime.yml` | `test_uptime_check.py` | Live |
 | SI-10 Information input validation | Every request body is validated against a schema; uploads are checked for type and size; passages are single-use | `schemas.py`, `audio_upload.py`, `challenges.py` | `test_signup.py`, `test_enroll.py`, `test_challenge.py` | Live |
 | SI-11 Error handling | Errors return plain messages without internals; the server's text is never shown as-is in the app | `main.py`, `frontend/src/api/errors.ts` | `test_*` (error cases), `errors.test.ts` | Live |
 
 ## Not yet built
 
-In the next release: account recovery for someone who can't pass the voice
-check (#234, for #20), the Activity screen (#223 and #237, for #221 and
-#235), the replay-trained liveness model (#232, for #231), password resets as
-security events (#224) and checking a reset link as soon as it opens (#225, for
-#109).
+In review: a voice check whose session ended while it ran (after a Voice ID
+replacement or a password reset) gives no token and doesn't count (#249, for
+#236). The replay-trained liveness model is released and applies once the
+model service runs it (#231).
