@@ -78,10 +78,12 @@ def revoke_all(revoked: Collection, user_id: str, now: datetime | None = None) -
     )
 
 
-def is_revoked(revoked: Collection, sid: str, user_id: str | None = None, issued_at: float | None = None) -> bool:
+def is_revoked(revoked: Collection, sid: str, user_id: str | None = None, session_started: float | None = None) -> bool:
     """True if this session was signed out, or (given the account and when
-    the session started; security.session_started) all the account's
-    sessions were ended after it started. One database lookup either way."""
+    the session started) all the account's sessions were ended after it
+    started. Pass security.session_started(claims), never the token's "iat":
+    a token issued later in the same session would slip past the line (#236).
+    One database lookup either way."""
     keys = [sid] if user_id is None else [sid, _user_key(user_id)]
     for entry in revoked.find({"_id": {"$in": keys}}):
         if entry["_id"] == sid:
@@ -91,6 +93,6 @@ def is_revoked(revoked: Collection, sid: str, user_id: str | None = None, issued
         # just has to be repeated; a stolen token never survives.
         before = entry["before"]
         before = before if before.tzinfo else before.replace(tzinfo=UTC)
-        if issued_at is None or issued_at <= before.timestamp():
+        if session_started is None or session_started <= before.timestamp():
             return True
     return False
