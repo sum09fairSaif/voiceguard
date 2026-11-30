@@ -52,7 +52,13 @@ codes, sessions and reset links).
 6. **Setting up a Voice ID** is only possible within 30 minutes of signing up, or of
    confirming the email address in the session that confirmed it, so nobody who
    later learns the password can attach their own voice. A finished Voice ID can't
-   be replaced with a password alone. *(Live.)*
+   be replaced with a password alone. *(Live.)* After repeated rejected voice
+   checks, the signed-in person can record a new one by also entering a 6-digit
+   code emailed to the account's address. The code only allows re-recording; it
+   never opens the account, which still needs a voice check with the new Voice
+   ID, so email never stands in for a factor. The old voiceprint keeps working
+   until the new one is complete; then every session ends and the owner is told
+   by email. *(Next release: #234, for #20.)*
 7. **Where the session is kept.** The server sets the session as an HttpOnly,
    Secure, SameSite=Strict cookie, so page scripts can't read it. *(Live on the
    server; the app relying on the cookie alone is in the next release, #192 for #102.)*
@@ -77,7 +83,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 | AC-7 Unsuccessful logon attempts | Repeated wrong passwords lock that client out of the account; a higher per-account ceiling stops guessing spread over many addresses. Repeated rejected voice checks pause voice checks for the account | `routers/auth.py`, `login_lockout.py`, `voice_attempts.py` | `test_login.py`, `test_login_lockout.py`, `test_verify.py` | Live |
 | AC-9 Previous logon notification | After a full sign-in, the account screen shows when the account last signed in, so a sign-in the user doesn't recognise can be spotted | `routers/account.py` (`GET /api/me`), `pages/AccountPage.tsx` | `test_account.py`, `AccountPage.test.tsx` | Live |
 | AC-9(1) Unsuccessful logons | An Activity screen lists the account's own security events from the last 30 days (what happened and when, never why), including wrong passwords typed for it by anyone, and lockouts | `audit.py`, `GET /api/activity`, `pages/ActivityPage.tsx` | `test_activity.py`, `ActivityPage.test.tsx` | Partly, next release (#223): the control asks for a notice at sign-in; the Activity screen lists the attempts but only when the user opens it |
-| AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py` | `test_sessions.py`, `test_password_reset.py` | Live |
+| AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had, and so does replacing the Voice ID | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py`, `routers/enroll.py` | `test_sessions.py`, `test_password_reset.py`, `test_enroll.py` | Live; ending sessions on a Voice ID replacement in the next release (#234) |
 
 ## Audit and Accountability (AU)
 
@@ -106,7 +112,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
 | IA-2(2) Multi-factor authentication (non-privileged accounts) | Password plus a voice check with liveness; only both together open the account. Under SP 800-63B-4 a voice match alone doesn't count as a factor (see Authentication model) | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Live; the replay-trained liveness model in the next release (#232) |
-| IA-5 Authenticator management | Voiceprints are set up only right after signing up or confirming the email, and can't be replaced with a password alone. Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_password_reset.py`, `test_email_verification.py` | Live |
+| IA-5 Authenticator management | Voiceprints are set up only right after signing up or confirming the email, and can't be replaced with a password alone: after repeated rejected voice checks, a new one needs the signed-in session plus a code emailed to the account's address; the old voiceprint works until the new one is complete, then every session ends and the owner is emailed. Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `recovery.py`, `routers/recovery.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_recovery.py`, `test_password_reset.py`, `test_email_verification.py` | Live; replacing a Voice ID after repeated failures in the next release (#234) |
 | IA-5(1) Password-based authentication | 15+ characters, no composition rules, whole-password check against common/breached/context words and patterns, reason shown, bcrypt storage | `password_policy.py`, `schemas.py`, `security.py` | `test_password_policy.py`, `test_signup.py` | Live |
 | IA-11 Re-authentication | A voice-verified session lasts 15 minutes, then the voice check is needed again | `security.py` | `test_tokens.py` | Live |
 
@@ -151,8 +157,8 @@ Recordings are never stored; voiceprints are stored encrypted.
 
 ## Not yet built
 
-In review: account recovery for someone who can't pass the voice check (#234,
-for #20). In the next release: the Activity screen (#223 and #237, for #221 and
+In the next release: account recovery for someone who can't pass the voice
+check (#234, for #20), the Activity screen (#223 and #237, for #221 and
 #235), the replay-trained liveness model (#232, for #231), password resets as
 security events (#224) and checking a reset link as soon as it opens (#225, for
 #109).
