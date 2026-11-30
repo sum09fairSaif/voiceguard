@@ -1109,7 +1109,7 @@ def test_if_saving_the_new_voice_fails_the_sessions_have_already_ended(
 
 def test_a_new_recording_must_still_pass_the_checks(client, embedder, recovering, voiceprints):
     # Recovery doesn't loosen enrollment: a replay is turned away as usual.
-    embedder.liveness = config.LIVENESS_THRESHOLD - 1.0
+    embedder.liveness = config.LIVENESS_THRESHOLDS["aasist-test"] - 1.0
 
     response = send(client, headers=recovery_session())
 
