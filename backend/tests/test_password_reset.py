@@ -259,6 +259,18 @@ def test_two_requests_at_once_leave_only_the_newer_link_working(password_resets)
     assert use_token(password_resets, newer, now=soon) == "u1"
 
 
+def test_an_older_request_that_tidies_up_late_doesnt_delete_the_newer_link(password_resets):
+    # The newer request stores its link first; the older one (issued a
+    # moment before) only then runs its delete and inserts.
+    noon = datetime.now(UTC).replace(microsecond=0)
+    newer = issue_token(password_resets, "u1", now=noon + timedelta(seconds=1))
+    older = issue_token(password_resets, "u1", now=noon)
+    soon = noon + timedelta(minutes=1)
+
+    assert find_token(password_resets, newer, now=soon) == "u1"
+    assert find_token(password_resets, older, now=soon) is None
+
+
 def test_two_links_from_the_same_instant_leave_exactly_one_working(password_resets):
     noon = datetime.now(UTC).replace(microsecond=0)
     one = issue_token(password_resets, "u1", now=noon)

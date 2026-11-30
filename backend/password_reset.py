@@ -43,8 +43,12 @@ def issue_token(resets: Collection, user_id: str, now: datetime | None = None) -
     token = secrets.token_urlsafe(TOKEN_BYTES)
     # Only the newest link works. Deleting the older ones is tidying up:
     # two requests at the same moment can both delete, then both insert,
-    # so _newer_exists is what actually enforces it (#236).
-    resets.delete_many({"user_id": user_id})
+    # so _newer_exists is what actually enforces it (#236). Only older
+    # links: a request that runs its delete late must not remove a newer
+    # request's link and leave its own older one as the only one.
+    resets.delete_many(
+        {"user_id": user_id, "$or": [{"issued_at": {"$lt": now}}, {"issued_at": {"$exists": False}}]}
+    )
     resets.insert_one(
         {
             "_id": _hash(token),

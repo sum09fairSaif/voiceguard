@@ -7,9 +7,12 @@ request checks, so both tokens stop working at once. Entries delete themselves
 once every token of the session would have expired anyway.
 
 A password reset ends every session of the account at once (#109): one entry,
-"user:<id>", records when, and any token issued up to then stops working.
-Tokens issued afterwards (the user signing in with the new password) aren't
-affected.
+"user:<id>", records when, and every token of a session that started up to
+then stops working, even one issued later, such as a voice-verified token from
+a check that finished afterwards (#236). A session's start (`sst`) is set when
+it signs in, before the password is read; tokens from before sessions carried
+it fall back to when they were issued. Sessions that start afterwards (the
+user signing in with the new password) aren't affected.
 """
 
 from collections.abc import Callable
