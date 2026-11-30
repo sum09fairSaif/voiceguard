@@ -132,9 +132,11 @@ def get_enroll_prompts_collection() -> Collection:
 
 @lru_cache
 def get_password_resets_collection() -> Collection:
-    # Password-reset links, by the hash of their token (#109). MongoDB
-    # deletes each once it has expired.
+    # Password-reset links (#109): one per account, keyed by the account,
+    # looked up by the hash of their token. MongoDB deletes each once it
+    # has expired. (Records from before were keyed by the hash, with a
+    # user_id field; links in them stopped working, and they expire.)
     resets = get_client()[config.MONGO_DB_NAME]["password_resets"]
     resets.create_index("expires_at", expireAfterSeconds=0)
-    resets.create_index("user_id")
+    resets.create_index("token_hash")
     return resets

@@ -91,7 +91,7 @@ def test_only_a_hash_of_the_token_is_stored(client, account, outbox, password_re
     token = outbox.token()
 
     [stored] = password_resets.find()
-    assert stored["_id"] == hashlib.sha256(token.encode()).hexdigest()
+    assert stored["token_hash"] == hashlib.sha256(token.encode()).hexdigest()
     assert token not in str(stored)
 
 
@@ -219,17 +219,42 @@ def test_a_link_expires(password_resets):
     assert use_token(password_resets, token, now=later) is None
 
 
-def test_using_a_link_uses_up_every_link_for_the_account(password_resets):
+def test_an_account_only_ever_has_one_link(password_resets):
+    # A new link replaces the account's record rather than adding one, so
+    # two requests at the same moment can't leave two working links.
     first = issue_token(password_resets, "u1")
-    # Two links at once can't normally exist; make one anyway.
-    password_resets.insert_one(
-        {"_id": "other", "user_id": "u1", "expires_at": datetime.now(UTC) + timedelta(minutes=5)}
-    )
-    issue_token(password_resets, "u2")
+    second = issue_token(password_resets, "u1")
+    other = issue_token(password_resets, "u2")
 
-    assert use_token(password_resets, first) == "u1"
-    assert password_resets.count_documents({"user_id": "u1"}) == 0
-    assert password_resets.count_documents({"user_id": "u2"}) == 1
+    assert password_resets.count_documents({"_id": "u1"}) == 1
+    assert find_token(password_resets, first) is None
+    assert find_token(password_resets, second) == "u1"
+    assert find_token(password_resets, other) == "u2"
+
+
+def test_using_a_link_leaves_other_accounts_links_alone(password_resets):
+    mine = issue_token(password_resets, "u1")
+    other = issue_token(password_resets, "u2")
+
+    assert use_token(password_resets, mine) == "u1"
+    assert password_resets.count_documents({"_id": "u1"}) == 0
+    assert use_token(password_resets, other) == "u2"
+
+
+def test_a_link_stored_the_old_way_no_longer_works(password_resets):
+    # Before this change a link was keyed by its hash, with a user_id field.
+    # Any still waiting at deploy stop working (they'd expire in 30 minutes).
+    token = "old-style-token"
+    password_resets.insert_one(
+        {
+            "_id": hashlib.sha256(token.encode()).hexdigest(),
+            "user_id": "u1",
+            "expires_at": datetime.now(UTC) + timedelta(minutes=5),
+        }
+    )
+
+    assert find_token(password_resets, token) is None
+    assert use_token(password_resets, token) is None
 
 
 @pytest.mark.parametrize(
