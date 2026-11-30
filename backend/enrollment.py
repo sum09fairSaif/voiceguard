@@ -48,7 +48,7 @@ def sample_problem(sample: Embedding, earlier: list[list[float]]) -> tuple[str |
     # A voiceprint made from a recording or AI clone of someone would let
     # whoever made it pass as them from then on, so every sample has to
     # pass the same liveness check as a voice check.
-    if not check_liveness(sample.liveness).passed:
+    if not check_liveness(sample.liveness, sample.liveness_model).passed:
         return NOT_LIVE, None
     if not earlier:
         return None, None

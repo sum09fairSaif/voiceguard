@@ -9,6 +9,15 @@ Who is watching, and when, is in the team's own rota (not in this repo).
 - **Is it up?** `curl -sI https://api.get-voiceguard.tech/health` should say
   `200`. The free Render instance sleeps when idle: the first request after a
   quiet spell can take about a minute.
+- **Down alerts (#167):** two checks watch `/health`:
+  - **UptimeRobot** (free plan, Sumehra's account) every 5 minutes. It emails
+    Sumehra when the API stops answering and again when it's back; a Gmail
+    filter on that inbox forwards the alerts to the rest of the team (#229; the free
+    plan has no team members). This is the one to rely on, and it also keeps
+    Render from sleeping.
+  - **GitHub's Uptime workflow** (`.github/workflows/uptime.yml`) opens an
+    "API is down" issue after two failed tries and closes it when it's back.
+    GitHub runs it only every few hours in practice, so treat it as a backup.
 - **Backend logs:** the Render dashboard (needs the Render account owner). Lines to look for:
 
   | Log line | Means |
@@ -32,19 +41,32 @@ Three parts of the app can be paused without a code change or redeploy:
 |---|---|
 | `signups` | Creating accounts |
 | `voice_checks` | New passages and voice checks (paid speech-to-text) |
-| `enrollment` | Adding Voice ID samples (the voice model service) |
+| `enrollment` | Adding Voice ID samples (paid speech-to-text and the voice model service) |
 
 Sign-in is never paused. A paused route answers `503` and the app says that part
 is paused for now.
 
-**Pause `signups` whenever you pause `enrollment`.** A new account can only set up
-its Voice ID within 30 minutes of signing up, so anyone who signs up while
-enrollment is paused misses that window for good (until account recovery exists).
+**Pause `signups` whenever you pause `enrollment`, and pause it first:** each switch
+takes up to 30 seconds to apply, so wait that long before pausing `enrollment`.
+A new account can only set up its Voice ID within 30 minutes of signing up, or of
+confirming its email when confirmation is on, so anyone whose 30 minutes start
+while enrollment is paused misses that window for good (until account recovery
+exists). A `signups` pause holds both signing up and confirming (see below).
+Turn them back on the other way round: `enrollment` first, wait 30 seconds, then
+`signups`, so no new account starts its 30 minutes while enrollment is still off.
 `switch.py` warns when enrollment is off and sign-ups are on.
 
 **Pausing `voice_checks` locks everyone out of their account.** Sign-in still
 works, but the account only opens after a passed voice check, so pause it only
 for a real emergency (for example, speech-to-text spend running away).
+
+**Pausing `signups` also pauses confirming an email and sending a new code**
+(#217). Confirming opens the 30 minutes in which a new account can set up its
+Voice ID, so it waits until sign-ups are back. People waiting to confirm are
+told sign-ups are paused; a code they already have keeps working until it
+expires (15 minutes), and after that they ask for a new one. An account that
+never confirms is deleted after 24 hours, so in a pause longer than that, some
+people will need to sign up again.
 
 From `backend/`, with the virtual environment active and the team `.env`:
 
@@ -54,9 +76,13 @@ python scripts/switch.py signups off --by <your name> --reason "<why>"
 python scripts/switch.py signups on  --by <your name> --reason "<why>"
 ```
 
-The API picks a change up within 30 seconds. Each change keeps who, when and why.
-Backup if the database can't be reached: on the server, set `SIGNUPS_ENABLED`,
-`VOICE_CHECKS_ENABLED` or `ENROLLMENT_ENABLED` to `false` and redeploy.
+The API picks a change up within 30 seconds, as long as it can read the database.
+Each change keeps who, when and why. If the database can't be read, the API keeps
+the last value it read (`switch_unreadable` in the log), or leaves the part on if
+it hasn't read one since it started. Backup for that case: on the server, set
+`SIGNUPS_ENABLED`, `VOICE_CHECKS_ENABLED` or `ENROLLMENT_ENABLED` to `false` and
+redeploy (a few minutes); that pauses the part whatever the database says, until
+the setting is removed and the server redeployed again.
 
 ## Situations
 
@@ -64,13 +90,30 @@ Backup if the database can't be reached: on the server, set `SIGNUPS_ENABLED`,
 cap already slow this down; the switch stops it outright. Turn it back on once
 the logs are quiet.
 
-**Speech-to-text spend climbing fast.** Pause `voice_checks`. The daily budget
-stops paid calls when it runs out; pausing stops them now. Check the provider's
-usage page.
+**Speech-to-text spend climbing fast.** Pause `voice_checks`, then `signups`,
+then `enrollment` (see above): enrollment samples use the same paid
+speech-to-text and the same daily budget. The daily budget stops paid calls when
+it runs out; pausing stops new ones within 30 seconds (calls already under way
+finish). Check the provider's usage page.
+
+**The daily speech-to-text budget is spent** (`transcription_budget_used_up`).
+**This locks everyone out of their account until midnight UTC:** voice checks
+and enrollment samples answer `503` "try later", and an account only opens after
+a passed voice check. Tell the team at once; raising `TRANSCRIPTION_DAILY_BUDGET`
+on the server is the only way to restore sign-in sooner. It redeploys, which
+takes a few minutes plus a cold start.
+Meanwhile pause `signups`: a new account has only 30 minutes to set up its Voice
+ID from signing up, or from confirming its email, so anyone who signs up or
+confirms now would miss that window (the `signups` pause holds both). `switch.py`
+won't warn here, since the `enrollment` switch is still on. Turn `signups` back
+on after midnight UTC, or as soon as a raised budget is live. People who signed
+up or confirmed in the 30 minutes before the budget ran out can't set up their
+Voice ID either; a raised budget lets those with time left finish.
 
 **The voice model service failing or overloaded** (`voice_check_unavailable`
-for the voice model). Pause `enrollment` first (it's the heaviest), **together with
-`signups`** (see above); if voice checks fail too, pause `voice_checks`. Check the model service's status page.
+for the voice model). Pause `signups`, then `enrollment` (see above; enrollment is
+the heaviest); if voice checks fail too, pause `voice_checks`. Check the model
+service's status page.
 
 **One client hammering the API.** Per-client limits answer `429` to it on their
 own. If it gets past them, pause the part it's hitting and tell the team; blocking

@@ -104,6 +104,11 @@ class PasswordResetRequest(BaseModel):
     email: EmailStr
 
 
+class PasswordResetCheck(BaseModel):
+    # From the emailed link, as in PasswordResetConfirm.
+    token: str = Field(min_length=20, max_length=200)
+
+
 class PasswordResetConfirm(BaseModel):
     # From the emailed link (43 characters today; some room for change).
     token: str = Field(min_length=20, max_length=200)
@@ -185,6 +190,36 @@ class MeResponse(BaseModel):
     # The voice-verified sign-in before this one, so the user can spot one
     # that wasn't them; None on the first.
     previous_sign_in_at: datetime | None
+
+
+# The security events a user is shown of their own (audit.SHOWN_TO_USER).
+ActivityKind = Literal[
+    "signup",
+    "email_verified",
+    "login_succeeded",
+    "login_failed",
+    "login_locked",
+    "logout",
+    "enrolled",
+    "voice_check_approved",
+    "voice_check_rejected",
+    "voice_check_incomplete",
+    "voice_checks_paused",
+    "password_reset_requested",
+    "password_reset",
+]
+
+
+class ActivityEvent(BaseModel):
+    kind: ActivityKind
+    at: datetime
+
+
+class ActivityResponse(BaseModel):
+    """A user's own security events, newest first: what happened and when,
+    never why (a voice check's reason would say which check failed)."""
+
+    events: list[ActivityEvent]
 
 
 class EnrollmentStatus(BaseModel):
