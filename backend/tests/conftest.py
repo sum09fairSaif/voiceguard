@@ -161,6 +161,13 @@ def audit_events(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def liveness_thresholds_for_the_fakes(monkeypatch):
+    # The fake model services report these models; real ones keep theirs.
+    monkeypatch.setitem(config.LIVENESS_THRESHOLDS, "aasist-test", 1.0)
+    monkeypatch.setitem(config.LIVENESS_THRESHOLDS, "test", 1.0)
+
+
+@pytest.fixture(autouse=True)
 def _audit_in_memory(audit_events):
     yield
 

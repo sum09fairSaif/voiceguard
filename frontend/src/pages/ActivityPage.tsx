@@ -152,9 +152,9 @@ export function ActivityPage() {
                           <time className={styles.detail} dateTime={event.at}>
                             {timeLabel(new Date(event.at), now)}
                           </time>
+                          {/* In words, not only the dot's colour (WCAG 1.4.1): seen and read out. */}
+                          {shown.look && <span className={styles.look}>Worth a look</span>}
                         </span>
-                        {/* The dot's colour alone can't say it (WCAG 1.4.1), so screen readers get words. */}
-                        {shown.look && <span className={styles.visuallyHidden}>Worth a look</span>}
                         <span className={shown.look ? styles.lookDot : styles.dot} aria-hidden="true" />
                       </li>
                     );
