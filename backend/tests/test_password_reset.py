@@ -232,6 +232,83 @@ def test_using_a_link_uses_up_every_link_for_the_account(password_resets):
     assert password_resets.count_documents({"user_id": "u2"}) == 1
 
 
+class _NoTidying:
+    """The collection as a request sees it when another request at the same
+    moment deleted first: its own delete finds nothing to remove (#236)."""
+
+    def __init__(self, collection):
+        self.collection = collection
+
+    def delete_many(self, *args, **kwargs):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self.collection, name)
+
+
+def test_two_requests_at_once_leave_only_the_newer_link_working(password_resets):
+    noon = datetime.now(UTC).replace(microsecond=0)
+    older = issue_token(password_resets, "u1", now=noon)
+    newer = issue_token(_NoTidying(password_resets), "u1", now=noon + timedelta(seconds=1))
+    assert password_resets.count_documents({"user_id": "u1"}) == 2
+    soon = noon + timedelta(minutes=1)
+
+    assert find_token(password_resets, older, now=soon) is None
+    assert use_token(password_resets, older, now=soon) is None
+    assert find_token(password_resets, newer, now=soon) == "u1"
+    assert use_token(password_resets, newer, now=soon) == "u1"
+
+
+def test_an_older_request_that_tidies_up_late_doesnt_delete_the_newer_link(password_resets):
+    # The newer request stores its link first; the older one (issued a
+    # moment before) only then runs its delete and inserts.
+    noon = datetime.now(UTC).replace(microsecond=0)
+    newer = issue_token(password_resets, "u1", now=noon + timedelta(seconds=1))
+    older = issue_token(password_resets, "u1", now=noon)
+    soon = noon + timedelta(minutes=1)
+
+    assert find_token(password_resets, newer, now=soon) == "u1"
+    assert find_token(password_resets, older, now=soon) is None
+
+
+def test_an_older_request_in_the_same_millisecond_doesnt_delete_the_newer_link(password_resets):
+    # A double-click: both links land in the same millisecond, which is all
+    # Mongo keeps. The older request's tidy-up must leave the newer link,
+    # and the tie-break leaves exactly one of the two working.
+    noon = datetime.now(UTC).replace(microsecond=0)
+    newer = issue_token(password_resets, "u1", now=noon + timedelta(microseconds=900))
+    older = issue_token(password_resets, "u1", now=noon + timedelta(microseconds=100))
+    soon = noon + timedelta(minutes=1)
+
+    assert password_resets.count_documents({"user_id": "u1"}) == 2
+    working = [token for token in (newer, older) if find_token(password_resets, token, now=soon) == "u1"]
+    assert len(working) == 1
+
+
+def test_two_links_from_the_same_instant_leave_exactly_one_working(password_resets):
+    noon = datetime.now(UTC).replace(microsecond=0)
+    one = issue_token(password_resets, "u1", now=noon)
+    two = issue_token(_NoTidying(password_resets), "u1", now=noon)
+    soon = noon + timedelta(minutes=1)
+
+    working = [token for token in (one, two) if find_token(password_resets, token, now=soon) == "u1"]
+    assert len(working) == 1
+
+
+def test_a_link_from_before_issue_times_were_kept_loses_to_a_new_one(password_resets):
+    legacy = "legacy-token"
+    password_resets.insert_one(
+        {"_id": hashlib.sha256(legacy.encode()).hexdigest(), "user_id": "u1",
+         "expires_at": datetime.now(UTC) + timedelta(minutes=5)}
+    )
+    assert find_token(password_resets, legacy) == "u1"
+
+    newer = issue_token(_NoTidying(password_resets), "u1")
+
+    assert find_token(password_resets, legacy) is None
+    assert find_token(password_resets, newer) == "u1"
+
+
 @pytest.mark.parametrize(
     "password, problem",
     [("zebrafishzebrafish", "password_repetitive"), ("samsamsamsamsam1", "password_personal")],
@@ -294,6 +371,33 @@ def test_a_reset_ends_every_session_the_account_had(client, account, outbox):
         assert refused.json()["detail"] == "This sign-in has ended. Please sign in again."
 
 
+def test_a_sign_in_that_read_the_old_password_during_the_reset_ends_too(client, account, outbox, users, monkeypatch):
+    # The bad order (#236): the reset ends every session, then a sign-in
+    # starts and reads the old password, then the reset changes it, then the
+    # sign-in's token is issued. The sign-in started after the first line.
+    import time
+
+    import routers.password_reset
+    from security import create_access_token
+
+    user_id = str(users.find_one({"email": EMAIL})["_id"])
+    real_use_token = routers.password_reset.use_token
+    sign_in_started = {}
+
+    def use_token_while_someone_signs_in(*args, **kwargs):
+        time.sleep(1.1)  # a later whole second than the first line
+        sign_in_started["at"] = datetime.now(UTC)
+        return real_use_token(*args, **kwargs)
+
+    monkeypatch.setattr(routers.password_reset, "use_token", use_token_while_someone_signs_in)
+    ask(client)
+    assert confirm(client, outbox.token()).status_code == 204
+    late_token = create_access_token(user_id, started=sign_in_started["at"])
+
+    refused = client.post("/api/challenge", headers={"Authorization": f"Bearer {late_token}"})
+    assert refused.status_code == 401
+
+
 def test_if_sessions_cant_be_ended_the_password_and_link_stay_as_they_were(client, account, outbox):
     from pymongo.errors import ServerSelectionTimeoutError
 
@@ -319,6 +423,47 @@ def test_if_sessions_cant_be_ended_the_password_and_link_stay_as_they_were(clien
     # The link wasn't used up, so the user can just try again.
     assert confirm(client, token).status_code == 204
     assert login(client, NEW).status_code == 200
+
+
+def test_if_the_second_sign_out_fails_the_reset_still_completes(
+    client, account, outbox, revoked, login_failures, monkeypatch, caplog
+):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from sessions import revoked_sessions
+
+    class FailsTheSecondTime:
+        """The database drops out between the two sign-outs."""
+
+        calls = 0
+
+        def update_one(self, *args, **kwargs):
+            FailsTheSecondTime.calls += 1
+            if FailsTheSecondTime.calls == 2:
+                raise ServerSelectionTimeoutError("database unreachable")
+            return revoked.update_one(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(revoked, name)
+
+    old_session = login(client, OLD).json()["access_token"]
+    monkeypatch.setattr(config, "LOGIN_ACCOUNT_MAX_FAILURES", config.LOGIN_MAX_FAILURES)
+    for _ in range(config.LOGIN_MAX_FAILURES):
+        login(client, "wrong-password-again")
+    ask(client)
+    flaky = FailsTheSecondTime()
+    app.dependency_overrides[revoked_sessions] = lambda: lambda: flaky
+
+    with caplog.at_level(logging.ERROR, logger="voiceguard.auth"):
+        assert confirm(client, outbox.token()).status_code == 204
+
+    assert FailsTheSecondTime.calls == 2
+    assert "password_reset_second_revoke_failed" in caplog.text
+    # The reset still finished: lockout cleared, new password works.
+    assert login_failures.count_documents({"locked_until": {"$exists": True}}) == 0
+    assert login(client, NEW).status_code == 200
+    # The first sign-out worked, so the session from before still ended.
+    assert client.post("/api/challenge", headers={"Authorization": f"Bearer {old_session}"}).status_code == 401
 
 
 # --- Ending every session of an account -----------------------------------------------

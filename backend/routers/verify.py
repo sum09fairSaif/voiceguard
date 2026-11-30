@@ -26,7 +26,7 @@ from identity_check import IdentityResult, IdentityUnavailable, check_identity
 from liveness_check import LivenessResult, check_liveness
 from rate_limit import count_client_request, count_request
 from schemas import ContentScore, VerifyResponse
-from security import create_verified_token, get_current_user_id, get_token_claims
+from security import create_verified_token, get_current_user_id, get_token_claims, session_started
 from session_cookie import set_session_cookie
 from transcription import Transcriber, get_transcriber, transcribe_and_log
 from transcription_budget import release_transcription, reserve_transcription
@@ -153,7 +153,7 @@ def verify(
     if result.decision == "approved":
         # Only an approval opens the account: password, voice and liveness.
         # Same session as the token that ran the check: signing out ends both.
-        access_token = create_verified_token(user_id, claims["sid"])
+        access_token = create_verified_token(user_id, claims["sid"], session_started(claims))
         # The voice-verified token replaces the limited one in the cookie.
         set_session_cookie(response, access_token, config.VERIFIED_TOKEN_MINUTES)
         if not config.TOKEN_IN_RESPONSE_BODY:

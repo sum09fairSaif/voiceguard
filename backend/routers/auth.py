@@ -318,6 +318,10 @@ def login(
         track("login_failed", reason="locked")
         raise _locked_out(locked)
 
+    # The session starts before the password is read: if a reset changes it
+    # meanwhile, this sign-in counts as before the reset and ends with the
+    # others (#236).
+    started = datetime.now(UTC)
     user = users.find_one({"email": email})
     password_ok = check_password(body.password, user["password_hash"] if user else None)
     # An account that never confirmed its address answers exactly like a
@@ -349,7 +353,7 @@ def login(
             detail="The email or password is incorrect.",
         )
 
-    token = create_access_token(str(user["_id"]), source="login")
+    token = create_access_token(str(user["_id"]), source="login", started=started)
     # Only this client's count: the ceiling keeps counting other clients'
     # guesses, so the owner signing in doesn't reset a guesser's progress.
     clear_failures(login_failures, this_client)

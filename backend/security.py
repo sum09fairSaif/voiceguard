@@ -68,24 +68,56 @@ def _encode(payload: dict, minutes: int) -> str:
     return jwt.encode(payload, config.JWT_SECRET, algorithm=config.JWT_ALGORITHM)
 
 
-def create_access_token(user_id: str, source: str = "login", session_id: str | None = None) -> str:
+def _session_start(moment: datetime | None) -> int:
+    # Whole seconds, rounded down, like `iat`: a session from the same
+    # second as an "end every session" line counts as before it.
+    return int((moment or datetime.now(UTC)).timestamp())
+
+
+def create_access_token(
+    user_id: str, source: str = "login", session_id: str | None = None, started: datetime | None = None
+) -> str:
     """A limited token after a password, starting a new session: `source` is
     "signup" or "login" (enrollment uses it to tell the signup session apart).
-    `session_id` only when the caller must record it first."""
+    `session_id` only when the caller must record it first. `started` is
+    when the session began (sst): for a sign-in, before the password was
+    read, so ending every session after a password change also ends one that
+    checked the old password (#236)."""
     return _encode(
-        {"sub": user_id, "sid": session_id or uuid.uuid4().hex, "scope": PENDING, "amr": ["pwd"], "src": source},
+        {
+            "sub": user_id,
+            "sid": session_id or uuid.uuid4().hex,
+            "sst": _session_start(started),
+            "scope": PENDING,
+            "amr": ["pwd"],
+            "src": source,
+        },
         config.JWT_EXPIRE_MINUTES,
     )
 
 
-def create_verified_token(user_id: str, session_id: str) -> str:
+def create_verified_token(user_id: str, session_id: str, session_started: int | None = None) -> str:
     """A voice-verified token, only after an approved voice check. It belongs
     to the same session as the limited token that ran the check, so signing
-    out ends both."""
+    out ends both, and so does ending every session that started before a
+    line, however late the check finished (#236)."""
     return _encode(
-        {"sub": user_id, "sid": session_id, "scope": VERIFIED, "amr": ["pwd", "voice"]},
+        {
+            "sub": user_id,
+            "sid": session_id,
+            "sst": _session_start(None) if session_started is None else session_started,
+            "scope": VERIFIED,
+            "amr": ["pwd", "voice"],
+        },
         config.VERIFIED_TOKEN_MINUTES,
     )
+
+
+def session_started(claims: dict) -> int | None:
+    """When the token's session began: `sst`, or for a token issued before
+    sessions carried it, when the token itself was issued."""
+    started = claims.get("sst", claims.get("iat"))
+    return started if isinstance(started, int | float) and not isinstance(started, bool) else None
 
 
 def _not_signed_in(detail: str) -> HTTPException:
@@ -149,7 +181,7 @@ def claims_for(token: str, revoked: Callable) -> dict:
     except jwt.InvalidTokenError:
         raise _not_signed_in("Your login token is not valid. Please sign in again.")
     # Only now the database: a database error here is a 503, never access.
-    if is_revoked(revoked(), claims["sid"], claims["sub"], claims.get("iat")):
+    if is_revoked(revoked(), claims["sid"], claims["sub"], session_started(claims)):
         raise _not_signed_in("This sign-in has ended. Please sign in again.")
     return claims
 
