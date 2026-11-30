@@ -1060,3 +1060,30 @@ def test_the_log_still_says_which_check_failed(
     assert len(rejected) == 1
     assert "words_passed=False" in rejected[0]
     assert "nothing like the passage" not in caplog.text
+
+
+@pytest.mark.parametrize("reading", ["the passage", "wrong words"])
+def test_a_check_whose_session_ended_while_it_ran_counts_for_nothing(
+    client, transcriber, embedder, enrolled, attempt, revoked, voice_failures, monkeypatch, reading
+):
+    # A new Voice ID (#20) or a password reset ends every session while the
+    # check is running (#236): it may have used the old voiceprint, so no
+    # token comes back, and a rejection doesn't pause the checks again.
+    import routers.verify
+    from sessions import revoke_all
+
+    real_decide = routers.verify.decide
+
+    def decide_just_after_a_replacement(*args, **kwargs):
+        revoke_all(revoked, USER_ID)
+        return real_decide(*args, **kwargs)
+
+    monkeypatch.setattr(routers.verify, "decide", decide_just_after_a_replacement)
+    transcriber.heard = attempt["passage"] if reading == "the passage" else "the quick brown fox jumps over"
+
+    response = submit(client, attempt["id"])
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "This sign-in has ended. Please sign in again."
+    assert "set-cookie" not in response.headers
+    assert voice_failures.count_documents({}) == 0
