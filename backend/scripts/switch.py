@@ -8,6 +8,11 @@ Usage, from backend/ with the virtual environment active:
 Uses MONGO_URI from the .env, so it changes whichever database that points at
 (production for the team's .env). The API picks a change up within 30 seconds.
 Never prints the database address.
+
+Only sees the switches in the database and this machine's settings. A part
+forced off on the server (SIGNUPS_ENABLED=false etc.) isn't shown here, and
+neither is a spent speech-to-text budget, which stops enrollment and voice
+checks without flipping a switch (see docs/runbook.md).
 """
 
 import argparse
@@ -41,8 +46,10 @@ def status_lines(store: Collection) -> list[str]:
 
 STRANDING_WARNING = (
     "WARNING: enrollment is off but signups is on. A new account can only set up its Voice ID "
-    "within 30 minutes of signing up, so anyone who signs up now misses that window for good. "
-    "Turn signups off too:  python scripts/switch.py signups off --by <name> --reason <why>"
+    "within 30 minutes of signing up, or of confirming its email when confirmation is on, so "
+    "anyone who signs up or confirms now misses that window for good. "
+    "Turn signups off too (it pauses confirming as well):  "
+    "python scripts/switch.py signups off --by <name> --reason <why>"
 )
 
 
