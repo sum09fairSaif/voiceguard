@@ -46,7 +46,7 @@ class FakeEmbedder:
         self.voices = list(TAKES)
         self.speech_seconds = 2.0
         self.clipped_share = 0.0
-        self.liveness = config.LIVENESS_THRESHOLD + 1.0
+        self.liveness = config.LIVENESS_THRESHOLDS["aasist-test"] + 1.0
         self.liveness_model = "aasist-test"
         self.error = None
         self.calls = []
@@ -231,7 +231,7 @@ def test_distorted_sample_is_rejected(client, embedder, enrollments):
 
 
 def test_recording_or_clone_is_rejected(client, embedder, enrollments):
-    embedder.liveness = config.LIVENESS_THRESHOLD - 1.0
+    embedder.liveness = config.LIVENESS_THRESHOLDS["aasist-test"] - 1.0
 
     response = send(client)
 
@@ -241,7 +241,7 @@ def test_recording_or_clone_is_rejected(client, embedder, enrollments):
 
 
 def test_score_exactly_at_the_liveness_threshold_is_accepted(client, embedder, enrollments):
-    embedder.liveness = config.LIVENESS_THRESHOLD
+    embedder.liveness = config.LIVENESS_THRESHOLDS["aasist-test"]
 
     assert send(client).status_code == 200
     assert stored(enrollments) == 1
@@ -257,7 +257,7 @@ def test_sample_with_nothing_to_judge_fails_liveness(client, embedder, enrollmen
 def test_a_clone_after_two_good_samples_doesnt_finish_the_voiceprint(client, embedder, voiceprints, enrollments):
     send(client)
     send(client)
-    embedder.liveness = config.LIVENESS_THRESHOLD - 1.0
+    embedder.liveness = config.LIVENESS_THRESHOLDS["aasist-test"] - 1.0
 
     assert send(client).status_code == 422
     assert stored(enrollments) == 2
@@ -446,7 +446,7 @@ def test_recording_reaches_whisper_with_a_safe_filename(client, embedder, transc
     [
         lambda e: setattr(e, "speech_seconds", 0.4),
         lambda e: setattr(e, "clipped_share", 0.2),
-        lambda e: setattr(e, "liveness", config.LIVENESS_THRESHOLD - 1.0),
+        lambda e: setattr(e, "liveness", config.LIVENESS_THRESHOLDS["aasist-test"] - 1.0),
     ],
     ids=["too-short", "too-loud", "not-live"],
 )
@@ -682,11 +682,11 @@ def test_each_sample_is_logged_without_the_voice(client, embedder, caplog):
     assert lines == [
         (
             f"enroll_sample user={USER_ID} outcome=accepted speech_seconds=2.00 clipped_share=0.0000 "
-            f"liveness={config.LIVENESS_THRESHOLD + 1.0:.3f} similarity=- words=10/10 extra_words=0"
+            f"liveness={config.LIVENESS_THRESHOLDS['aasist-test'] + 1.0:.3f} similarity=- words=10/10 extra_words=0"
         ),
         (
             f"enroll_sample user={USER_ID} outcome=inconsistent speech_seconds=2.00 clipped_share=0.0000 "
-            f"liveness={config.LIVENESS_THRESHOLD + 1.0:.3f} similarity=0.000 words=- extra_words=-"
+            f"liveness={config.LIVENESS_THRESHOLDS['aasist-test'] + 1.0:.3f} similarity=0.000 words=- extra_words=-"
         ),
     ]
 
