@@ -271,6 +271,20 @@ def test_an_older_request_that_tidies_up_late_doesnt_delete_the_newer_link(passw
     assert find_token(password_resets, older, now=soon) is None
 
 
+def test_an_older_request_in_the_same_millisecond_doesnt_delete_the_newer_link(password_resets):
+    # A double-click: both links land in the same millisecond, which is all
+    # Mongo keeps. The older request's tidy-up must leave the newer link,
+    # and the tie-break leaves exactly one of the two working.
+    noon = datetime.now(UTC).replace(microsecond=0)
+    newer = issue_token(password_resets, "u1", now=noon + timedelta(microseconds=900))
+    older = issue_token(password_resets, "u1", now=noon + timedelta(microseconds=100))
+    soon = noon + timedelta(minutes=1)
+
+    assert password_resets.count_documents({"user_id": "u1"}) == 2
+    working = [token for token in (newer, older) if find_token(password_resets, token, now=soon) == "u1"]
+    assert len(working) == 1
+
+
 def test_two_links_from_the_same_instant_leave_exactly_one_working(password_resets):
     noon = datetime.now(UTC).replace(microsecond=0)
     one = issue_token(password_resets, "u1", now=noon)

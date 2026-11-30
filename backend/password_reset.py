@@ -40,6 +40,12 @@ def issue_token(resets: Collection, user_id: str, now: datetime | None = None) -
     """Make a new reset token for the account, replacing any earlier one.
     Returns the token, to be emailed; only its hash is kept."""
     now = now or datetime.now(UTC)
+    # Mongo keeps dates to the millisecond, and pymongo already rounds the
+    # dates in queries down the same way, so this changes nothing today. It
+    # keeps `now` equal to what's stored, so a link from this same
+    # millisecond can't count as older if a comparison ever moves into
+    # Python; the tie-break in _newer_exists decides between the two.
+    now = now.replace(microsecond=now.microsecond // 1000 * 1000)
     token = secrets.token_urlsafe(TOKEN_BYTES)
     # Only the newest link works. Deleting the older ones is tidying up:
     # two requests at the same moment can both delete, then both insert,
