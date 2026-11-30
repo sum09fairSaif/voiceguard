@@ -54,9 +54,9 @@ def transcriber():
     return fake
 
 
-# Liveness scores either side of the threshold, whatever it's set to.
-LIVE = config.LIVENESS_THRESHOLD + 1.0
-SPOOFED = config.LIVENESS_THRESHOLD - 1.0
+# Either side of the fake model's threshold (1.0, tests/conftest.py).
+LIVE = 2.0
+SPOOFED = 0.0
 
 
 class FakeEmbedder:
@@ -529,7 +529,7 @@ def test_liveness_rejects_even_when_the_voice_is_also_wrong(client, transcriber,
 
 def test_score_exactly_at_the_threshold_passes(client, transcriber, embedder, enrolled, attempt):
     transcriber.heard = attempt["passage"]
-    embedder.liveness = config.LIVENESS_THRESHOLD
+    embedder.liveness = config.LIVENESS_THRESHOLDS["aasist-test"]
 
     assert submit(client, attempt["id"]).json()["liveness"] == "passed"
 
@@ -558,7 +558,7 @@ def test_model_service_without_liveness_returns_503(client, transcriber, embedde
 
 
 def test_liveness_score_is_logged_for_tuning(client, transcriber, embedder, enrolled, attempt, caplog, monkeypatch):
-    monkeypatch.setattr(config, "LIVENESS_THRESHOLD", 0.5)
+    monkeypatch.setitem(config.LIVENESS_THRESHOLDS, "aasist-test", 0.5)
     embedder.liveness = 0.25
 
     with caplog.at_level(logging.INFO, logger="voiceguard.verify"):
@@ -777,7 +777,7 @@ def test_anything_but_approval_returns_no_token(client, transcriber, embedder, v
     if setup == "other_voice":
         embedder.voice = OTHER_VOICE
     if setup == "not_live":
-        embedder.liveness = config.LIVENESS_THRESHOLD - 1.0
+        embedder.liveness = config.LIVENESS_THRESHOLDS["aasist-test"] - 1.0
 
     body = submit(client, attempt["id"]).json()
 
