@@ -65,6 +65,16 @@ def test_turning_enrollment_off_with_signups_on_warns(switch_store, capsys):
     assert "WARNING: enrollment is off but signups is on" in capsys.readouterr().err
 
 
+def test_the_warning_covers_people_confirming_their_email(switch_store, capsys):
+    # With email confirmation on, the 30 minutes start at confirmation (#111),
+    # and the signups switch pauses confirming too (#217).
+    script.main(["enrollment", "off", "--by", "G", "--reason", "x"], store=switch_store)
+
+    err = capsys.readouterr().err
+    assert "confirming its email" in err
+    assert "pauses confirming as well" in err
+
+
 def test_no_warning_once_signups_are_off_too(switch_store, capsys):
     script.main(["signups", "off", "--by", "G", "--reason", "x"], store=switch_store)
     capsys.readouterr()

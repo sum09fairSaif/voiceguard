@@ -1,9 +1,10 @@
 """Switches for pausing parts of the app quickly, e.g. during an incident or abuse.
 
 Three switches, each on unless turned off:
-- "signups": creating accounts
+- "signups": creating accounts, and confirming an email address (a new
+  account's 30 minutes to set up its Voice ID can start at either)
 - "voice_checks": new passages and voice checks (paid speech-to-text)
-- "enrollment": adding Voice ID samples (the model service)
+- "enrollment": adding Voice ID samples (paid speech-to-text and the model service)
 
 Each lives in the `switches` collection, so anyone with database access can
 flip one in seconds with scripts/switch.py, with no redeploy. The API re-reads
