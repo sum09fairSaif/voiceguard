@@ -103,7 +103,7 @@ def test_an_approved_voice_check_swaps_in_the_voice_verified_cookie(browser, use
     app.dependency_overrides[get_transcriber] = lambda: lambda audio, filename: heard["passage"]
     app.dependency_overrides[get_embedder] = lambda: lambda audio, filename: Embedding(
         vector=[0.6, 0.8, 0.0], speech_seconds=2.0, clipped_share=0.0, liveness_model="test",
-        liveness=config.LIVENESS_THRESHOLD + 1.0,
+        liveness=config.LIVENESS_THRESHOLDS["aasist-test"] + 1.0,
     )
     assert browser.get("/api/me").status_code == 403  # password only so far
 

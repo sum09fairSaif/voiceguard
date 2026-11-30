@@ -204,11 +204,44 @@ if not -1.0 <= IDENTITY_THRESHOLD <= 1.0:
 # Liveness check, run by the same model service. Lowest liveness score that
 # counts as a live person; recordings below it are rejected even when the
 # voice matches. The score is the model's raw "real" output, not a
-# probability, and belongs to one model (the service reports which):
-# retraining means choosing it again. LIVENESS_THRESHOLD_PLACEHOLDER
-LIVENESS_THRESHOLD = float(os.getenv("LIVENESS_THRESHOLD", "0.0"))
-if not math.isfinite(LIVENESS_THRESHOLD):
-    raise RuntimeError("LIVENESS_THRESHOLD must be a number.")
+# probability, so each model has its own, looked up by the name the service
+# reports with every score: switching or rolling back the model needs no
+# backend change, whichever goes first. A model with no threshold here
+# fails every liveness check (liveness_check.py), so add a new model's
+# threshold before the service runs it. Chosen on the team's recordings
+# (ml/liveness/README.md):
+# - aasist-xlsr-tune (#231): on the two speakers it was chosen on, 2 of 20
+#   live reads rejected and 0 of 6 replays passing; on the other two, 1 of
+#   20 and 1 of 6.
+# - aasist-xlsr: 3 of 20 and 0 of 6; 1 of 20 and 1 of 6.
+# - aasist-first-try: can't tell replays from live reads (EER 50%).
+# LIVENESS_THRESHOLDS replaces some of them without a release, e.g.
+# "aasist-xlsr-tune=1.3"; each value only ever applies to its own model.
+DEFAULT_LIVENESS_THRESHOLDS = {"aasist-xlsr-tune": 1.2, "aasist-xlsr": 1.7, "aasist-first-try": 0.5}
+
+
+def liveness_thresholds(setting: str, old_setting: str = "") -> dict[str, float]:
+    """The defaults with LIVENESS_THRESHOLDS ("model=number,...") applied."""
+    if old_setting:
+        # One number for whatever model runs is what made rollout order matter.
+        raise RuntimeError(
+            "LIVENESS_THRESHOLD was replaced by LIVENESS_THRESHOLDS, one per model (e.g. 'aasist-xlsr-tune=1.2'); "
+            "remove it."
+        )
+    thresholds = dict(DEFAULT_LIVENESS_THRESHOLDS)
+    for item in filter(None, (part.strip() for part in setting.split(","))):
+        name, equals, value = (piece.strip() for piece in item.partition("="))
+        try:
+            threshold = float(value)
+        except ValueError:
+            threshold = math.nan
+        if not name or not equals or not math.isfinite(threshold):
+            raise RuntimeError("LIVENESS_THRESHOLDS must look like 'model=number,model=number'.")
+        thresholds[name] = threshold
+    return thresholds
+
+
+LIVENESS_THRESHOLDS = liveness_thresholds(os.getenv("LIVENESS_THRESHOLDS", ""), os.getenv("LIVENESS_THRESHOLD", ""))
 
 # Whether a voice check's answer says which check (words, voice, liveness)
 # passed or failed (#112). Off by default: knowing which check failed helps
