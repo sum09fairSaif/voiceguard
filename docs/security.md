@@ -50,16 +50,18 @@ codes, sessions and reset links).
 5. **A voice-verified session.** Only an approved check gives the token that opens
    the account (15 minutes). It records both factors (`amr: ["pwd", "voice"]`).
    *(Live.)*
-6. **Setting up a Voice ID** is only possible within 30 minutes of signing up, or of
-   confirming the email address in the session that confirmed it, so nobody who
-   later learns the password can attach their own voice. A finished Voice ID can't
-   be replaced with a password alone. *(Live.)* After repeated rejected voice
-   checks, the signed-in person can record a new one by also entering a 6-digit
-   code emailed to the account's address. The code only allows re-recording; it
-   never opens the account, which still needs a voice check with the new Voice
-   ID, so email never stands in for a factor. The old voiceprint keeps working
-   until the new one is complete; then every session ends and the owner is told
-   by email. *(Live: #234, for #20.)*
+6. **Setting up a Voice ID** for the first time is only possible within 30 minutes
+   of signing up, or of confirming the email address in the session that confirmed
+   it, so nobody who later learns the password can attach their own voice. A
+   finished Voice ID can't be replaced with a password alone. *(Live.)* The one way
+   to replace it later: after repeated rejected voice checks pause the checks, the
+   signed-in person can record a new one by also entering a 6-digit code emailed
+   to the account's address. The code only allows re-recording; it never opens the
+   account, which still needs a voice check with the new Voice ID, so email never
+   stands in for a factor. The old voiceprint stays in place until the new one is
+   complete (and works again once the pause ends); when the new one is saved,
+   every session ends and the owner is sent an email notice, best effort: a
+   replacement still completes if the email can't be sent. *(Live: #234, for #20.)*
 7. **Where the session is kept.** The server sets the session as an HttpOnly,
    Secure, SameSite=Strict cookie, so page scripts can't read it, and the app
    relies on the cookie alone. *(Live.)*
@@ -113,7 +115,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
 | IA-2(2) Multi-factor authentication (non-privileged accounts) | Password plus a voice check with liveness; only both together open the account. Under SP 800-63B-4 a voice match alone doesn't count as a factor (see Authentication model) | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Live; the replay-trained liveness model once the model service runs it (#231) |
-| IA-5 Authenticator management | Voiceprints are set up only right after signing up or confirming the email, and can't be replaced with a password alone: after repeated rejected voice checks, a new one needs the signed-in session plus a code emailed to the account's address; the old voiceprint works until the new one is complete, then every session ends and the owner is emailed. Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `recovery.py`, `routers/recovery.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_recovery.py`, `test_password_reset.py`, `test_email_verification.py` | Live |
+| IA-5 Authenticator management | A first voiceprint is set up only right after signing up or confirming the email, and can't be replaced with a password alone: the one way to replace it, after repeated rejected voice checks pause the checks, needs the signed-in session plus a code emailed to the account's address; the old voiceprint stays in place until the new one is complete, then every session ends and the owner is sent a best-effort email notice. Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `recovery.py`, `routers/recovery.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_recovery.py`, `test_password_reset.py`, `test_email_verification.py` | Live |
 | IA-5(1) Password-based authentication | 15+ characters, no composition rules, whole-password check against common/breached/context words and patterns, reason shown, bcrypt storage | `password_policy.py`, `schemas.py`, `security.py` | `test_password_policy.py`, `test_signup.py` | Live |
 | IA-11 Re-authentication | A voice-verified session lasts 15 minutes, then the voice check is needed again | `security.py` | `test_tokens.py` | Live |
 
