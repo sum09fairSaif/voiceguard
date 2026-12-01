@@ -21,4 +21,4 @@ speechbrain==1.1.2
 # needs 3.11. It scores every team recording exactly as 5.21.1 does. Adds
 # only tokenizers, safetensors and regex; nothing else the Space installs
 # moves.
-transformers==5.20.2
+transformers==5.23.0
