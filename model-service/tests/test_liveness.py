@@ -190,6 +190,15 @@ def test_each_device_has_its_own_copy_and_the_cpu_model_never_moves():
     assert scores == [expected, expected]
     assert next(liveness._model.parameters()).device.type == "cpu"
 
+    # Through the wiring load_model() set up, another device gets a copy
+    # there ("meta" stands in for the GPU, which this machine may not have),
+    # and the CPU's model stays where it was.
+    other = liveness._models.get("meta")
+    assert other is not liveness._model
+    assert {p.device.type for p in other.parameters()} == {"meta"}
+    assert liveness._models.get("meta") is other
+    assert {p.device.type for p in liveness._model.parameters()} == {"cpu"}
+
 def test_the_weights_setting_ignores_stray_spaces_and_line_breaks(monkeypatch):
     # Pasted into the Space's settings, a value can pick up a trailing newline.
     import importlib

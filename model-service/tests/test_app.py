@@ -369,3 +369,25 @@ def test_a_gpu_check_and_a_cpu_fallback_at_the_same_time_both_finish(monkeypatch
     assert liveness_models.get("cuda").ran_on == ["cuda"]
     for cpu_model in (speaker_cpu, liveness_cpu):
         assert cpu_model.moves == [] and cpu_model.ran_on == ["cpu"]
+
+
+def test_startup_wires_each_device_to_its_own_speaker_model(monkeypatch):
+    # The real load_models(): the CPU's model is loaded at startup on the
+    # CPU, and another device's is loaded onto that device when first asked.
+    loaded = []
+
+    def load_speaker_model(device):
+        loaded.append(device)
+        return FakeDeviceModel(device)
+
+    monkeypatch.setattr(service, "load_speaker_model", load_speaker_model)
+    monkeypatch.setattr(service.liveness, "load_model", lambda: None)
+    monkeypatch.setattr(service, "_models", None)
+
+    service.load_models()
+
+    assert loaded == ["cpu"]
+    gpu = service._models.get("cuda")
+    assert gpu.device == "cuda" and gpu is not service._models.cpu
+    assert service._models.cpu.device == "cpu"
+    assert loaded == ["cpu", "cuda"]
