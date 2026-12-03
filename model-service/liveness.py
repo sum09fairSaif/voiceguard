@@ -20,9 +20,12 @@ score counts. Scoring only the start would let someone say the first words
 themselves and play a recording or clone for the rest.
 """
 
+import copy
 import os
 
 import numpy as np
+
+from devices import PerDevice
 
 # The weights file. The repo holds the small AASIST one (1.2 MB); the XLS-R
 # one (1.26 GB) is too big for git, so on the Space it's uploaded beside the
@@ -66,8 +69,10 @@ MODEL_CONFIG = {
     "pool_ratios": [0.5, 0.7, 0.5, 0.5], "temperatures": [2.0, 2.0, 100.0, 100.0],
 }
 
-# The loaded model, set once by load_model().
+# The loaded model on the CPU, and a copy for each other device it runs on
+# (see devices.py): set once by load_model(), then never moved.
 _model = None
+_models: PerDevice | None = None
 
 
 def _remove_dc(samples: np.ndarray) -> np.ndarray:
@@ -139,8 +144,9 @@ def lowest_score(windows: np.ndarray, score_batch) -> float:
 
 def load_model() -> None:
     """Load the model on the CPU. ZeroGPU only allows the GPU inside a
-    @spaces.GPU function, so score() moves it there when asked."""
-    global _model
+    @spaces.GPU function, so the GPU's copy is made the first time score()
+    runs there."""
+    global _model, _models
     # Imported here so tests can run without PyTorch installed.
     import torch
 
@@ -149,6 +155,12 @@ def load_model() -> None:
     _model = build_model(state)
     _model.load_state_dict(state)
     _model.eval()
+    _models = PerDevice(_model, lambda device: copy_to(_model, device))
+
+
+def copy_to(model, device: str):
+    """A copy of `model` on `device`; `model` itself stays where it is."""
+    return copy.deepcopy(model).to(device)
 
 
 def build_model(state: dict):
@@ -179,12 +191,13 @@ def score(samples: np.ndarray, device: str = "cpu") -> float | None:
     windows = prepare(samples)
     if windows is None:
         return None
-    if next(_model.parameters()).device.type != device:
-        _model.to(device)
+    # This device's own copy, never moved, so a check on another device
+    # can't pull it away mid-check (#245).
+    model = _models.get(device)
 
     def score_batch(batch: np.ndarray) -> np.ndarray:
         with torch.inference_mode():
-            _, logits = _model(torch.from_numpy(batch).to(device))
+            _, logits = model(torch.from_numpy(batch).to(device))
         return logits[:, 1].float().cpu().numpy()
 
     return lowest_score(windows, score_batch)

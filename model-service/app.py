@@ -34,6 +34,7 @@ except ImportError:
 import numpy as np
 
 import liveness
+from devices import PerDevice
 
 MODEL_SOURCE = "speechbrain/spkrec-ecapa-voxceleb"
 MODEL_DIR = os.getenv("MODEL_DIR", "pretrained_models/spkrec-ecapa-voxceleb")
@@ -69,39 +70,48 @@ Models = Callable[[np.ndarray], tuple[list[float], float | None]]
 
 logger = logging.getLogger("model-service")
 
-# The loaded speaker model, set once by load_models().
-_model = None
+# The speaker model for each device it runs on (see devices.py), set once by
+# load_models(); no copy is ever moved.
+_models: PerDevice | None = None
 
 
 def load_models() -> Models:
-    global _model
+    global _models
+    # Loaded on the CPU: ZeroGPU only allows the GPU inside a @spaces.GPU
+    # function, and loading onto "cuda" would touch it at startup. The GPU's
+    # copy is loaded the first time a check runs there.
+    _models = PerDevice(load_speaker_model("cpu"), load_speaker_model)
+    liveness.load_model()
+    return run_models
+
+
+def load_speaker_model(device: str):
+    """The speaker model, on `device`. Downloaded the first time, then read
+    from MODEL_DIR."""
     # Imported here so tests can run without PyTorch installed.
     from speechbrain.inference.speaker import EncoderClassifier
     from speechbrain.utils.fetching import LocalStrategy
 
-    # Loaded on the CPU: ZeroGPU only allows the GPU inside a @spaces.GPU
-    # function, and loading onto "cuda" would touch it at startup.
-    _model = EncoderClassifier.from_hparams(
+    model = EncoderClassifier.from_hparams(
         source=MODEL_SOURCE,
         savedir=MODEL_DIR,
-        run_opts={"device": "cpu"},
+        run_opts={"device": device},
         # Copy rather than symlink the downloaded files: Windows only allows
         # symlinks for admins, and this keeps local runs working there.
         local_strategy=LocalStrategy.COPY,
     )
-    _model.eval()
-    liveness.load_model()
-    return run_models
+    model.eval()
+    return model
 
 
 def _embed(samples: np.ndarray, device: str) -> list[float]:
     import torch
 
-    if _model.device != device:
-        _model.mods.to(device)
-        _model.device = device
+    # This device's own copy, never moved, so a check on another device
+    # can't pull it away mid-check (#245).
+    model = _models.get(device)
     with torch.no_grad():
-        embedding = _model.encode_batch(torch.from_numpy(samples).unsqueeze(0))
+        embedding = model.encode_batch(torch.from_numpy(samples).unsqueeze(0))
     return embedding.squeeze().cpu().tolist()
 
 
