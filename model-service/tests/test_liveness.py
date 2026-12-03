@@ -162,6 +162,34 @@ def test_the_real_model_loads_and_scores_repeatably():
     assert np.isfinite(liveness.score(tone(7.0)))
 
 
+
+def test_each_device_has_its_own_copy_and_the_cpu_model_never_moves():
+    # Only where PyTorch is installed (#245): the copy for another device is
+    # separate and scores the same; the CPU's stays on the CPU throughout.
+    torch = pytest.importorskip("torch")
+    import threading
+
+    import liveness
+
+    liveness.load_model()
+    assert liveness._models.get("cpu") is liveness._model
+    copy = liveness.copy_to(liveness._model, "cpu")
+    assert copy is not liveness._model
+    assert all(
+        torch.equal(a, b) for a, b in zip(copy.state_dict().values(), liveness._model.state_dict().values(), strict=True)
+    )
+
+    expected = liveness.score(tone(3.0))
+    scores = []
+    threads = [threading.Thread(target=lambda: scores.append(liveness.score(tone(3.0)))) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert scores == [expected, expected]
+    assert next(liveness._model.parameters()).device.type == "cpu"
+
 def test_the_weights_setting_ignores_stray_spaces_and_line_breaks(monkeypatch):
     # Pasted into the Space's settings, a value can pick up a trailing newline.
     import importlib

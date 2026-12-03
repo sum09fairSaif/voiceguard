@@ -2,6 +2,7 @@ import base64
 import os
 import subprocess
 import tempfile
+import time
 
 import numpy as np
 import pytest
@@ -258,3 +259,113 @@ def test_both_models_get_the_same_samples_on_the_same_device(monkeypatch):
     assert service._run(samples, "cuda") == ([0.0], 2.0)
     assert [(name, device) for name, _, device in seen] == [("embed", "cuda"), ("live", "cuda")]
     assert all(s is samples for _, s, _ in seen)
+
+
+# --- Two checks at once on different devices (#245) --------------------------
+
+
+class FakeTensor:
+    # Just enough of a PyTorch tensor for _embed and liveness.score.
+    def __init__(self, values):
+        self.values = np.asarray(values)
+
+    def __getitem__(self, index):
+        return FakeTensor(self.values[index])
+
+    def unsqueeze(self, _):
+        return self
+
+    def squeeze(self):
+        return self
+
+    def to(self, _):
+        return self
+
+    def float(self):
+        return self
+
+    def cpu(self):
+        return self
+
+    def numpy(self):
+        return self.values
+
+    def tolist(self):
+        return self.values.tolist()
+
+
+class FakeTorch:
+    from contextlib import nullcontext as inference_mode
+    from contextlib import nullcontext as no_grad
+
+    @staticmethod
+    def from_numpy(values):
+        return FakeTensor(values)
+
+
+class FakeDeviceModel:
+    """A model on one device that notices if it's moved while running:
+    exactly how a check failed when the CPU fallback pulled the shared model
+    off the GPU mid-check."""
+
+    def __init__(self, device):
+        self.device = device
+        self.moves = []
+        self.ran_on = []
+
+    def to(self, device):
+        self.moves.append(device)
+        self.device = device
+        return self
+
+    def _run(self):
+        device = self.device
+        time.sleep(0.05)  # long enough for the other check to overlap
+        if self.device != device:
+            raise RuntimeError("Expected all tensors to be on the same device")
+        self.ran_on.append(device)
+
+    def encode_batch(self, _):  # the speaker model
+        self._run()
+        return FakeTensor([0.1, 0.2, 0.3])
+
+    def __call__(self, batch):  # the liveness model
+        self._run()
+        return None, FakeTensor(np.tile([0.0, 1.5], (len(batch.values), 1)))
+
+
+def test_a_gpu_check_and_a_cpu_fallback_at_the_same_time_both_finish(monkeypatch):
+    import sys
+    import threading
+
+    from devices import PerDevice
+
+    monkeypatch.setitem(sys.modules, "torch", FakeTorch)
+    speaker_cpu, liveness_cpu = FakeDeviceModel("cpu"), FakeDeviceModel("cpu")
+    monkeypatch.setattr(service, "_models", PerDevice(speaker_cpu, FakeDeviceModel))
+    liveness_models = PerDevice(liveness_cpu, lambda device: service.liveness.copy_to(liveness_cpu, device))
+    monkeypatch.setattr(service.liveness, "_models", liveness_models)
+    samples = np.sin(np.arange(3 * SAMPLE_RATE) / 10).astype(np.float32)
+    start = threading.Barrier(2)
+    results, errors = {}, []
+
+    def check(device):
+        start.wait()
+        try:
+            results[device] = service._run(samples, device)
+        except RuntimeError as exc:  # what a device mix-up raises
+            errors.append(exc)
+
+    threads = [threading.Thread(target=check, args=(device,)) for device in ("cuda", "cpu")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert results["cuda"] == results["cpu"] == ([0.1, 0.2, 0.3], 1.5)
+    # Each check used its own device's copy, and the CPU's were never moved.
+    assert service._models.get("cuda").ran_on == ["cuda"]
+    assert liveness_models.get("cuda").ran_on == ["cuda"]
+    for cpu_model in (speaker_cpu, liveness_cpu):
+        assert cpu_model.moves == [] and cpu_model.ran_on == ["cpu"]
