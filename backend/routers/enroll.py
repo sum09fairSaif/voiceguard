@@ -3,6 +3,7 @@ import logging
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pymongo.collection import Collection
+from pymongo.errors import PyMongoError
 
 import config
 import switches
@@ -199,6 +200,14 @@ def add_enrollment_sample(
             discard_prompts(prompts, user_id)
             logger.info("enrolled user=%s samples=%d replaced=%s", user_id, len(samples), replacing)
             if replacing:
+                # And again now that it's saved: a sign-in that started after
+                # the first line could still be checked against the old voice,
+                # so it ends too (#236). The new voice is already saved, so a
+                # failure here is logged and the replacement carries on.
+                try:
+                    revoke_all(revoked(), user_id)
+                except PyMongoError:
+                    logger.exception("voiceprint_replaced_second_revoke_failed user=%s", user_id)
                 _finish_replacing(users, voice_failures, send, user_id)
             else:
                 track("enrolled", user_id)

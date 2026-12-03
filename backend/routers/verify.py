@@ -26,8 +26,15 @@ from identity_check import IdentityResult, IdentityUnavailable, check_identity
 from liveness_check import LivenessResult, check_liveness
 from rate_limit import count_client_request, count_request
 from schemas import ContentScore, VerifyResponse
-from security import create_verified_token, get_current_user_id, get_token_claims, session_started
+from security import (
+    create_verified_token,
+    ensure_session_not_ended,
+    get_current_user_id,
+    get_token_claims,
+    session_started,
+)
 from session_cookie import set_session_cookie
+from sessions import revoked_sessions
 from transcription import Transcriber, get_transcriber, transcribe_and_log
 from transcription_budget import release_transcription, reserve_transcription
 from voice_attempts import ensure_not_locked, record_outcome
@@ -68,6 +75,7 @@ def verify(
     users: Collection = Depends(get_users_collection),
     transcribe: Transcriber = Depends(get_transcriber),
     embed: Embedder | None = Depends(get_embedder),
+    revoked=Depends(revoked_sessions),
 ) -> VerifyResponse:
     # Checked before the passage is used up, so a refused request doesn't
     # cost the user their passage.
@@ -131,6 +139,11 @@ def verify(
             liveness.passed,
         )
     result = decide(content, identity, liveness)
+    # The check takes a while. If a new Voice ID (#20) or a password reset
+    # ended this session meanwhile, the outcome counts for nothing: it may
+    # have used the old voiceprint, and a rejection mustn't pause the
+    # checks the replacement just cleared (#236).
+    ensure_session_not_ended(revoked(), claims)
     attempts_left = record_outcome(voice_failures, user_id, result.decision)
     if result.decision == "rejected":
         # The words' outcome too: with VERIFY_CHECK_DETAILS off, the log is
