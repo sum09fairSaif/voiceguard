@@ -398,6 +398,41 @@ def test_a_sign_in_that_read_the_old_password_during_the_reset_ends_too(client, 
     assert refused.status_code == 401
 
 
+def test_a_sign_in_whose_password_check_overlaps_a_whole_reset_ends_too(
+    client, account, users, revoked, monkeypatch
+):
+    # Through /login itself (#236): the sign-in reads the old password, then
+    # a whole reset happens (sessions end, password changes, sessions end
+    # again), then the sign-in's token is issued. Its session started before
+    # the password was read, so it ends with the rest. If the start were
+    # taken after the password check instead, it would fall after the reset
+    # and survive: this test would then fail.
+    import time
+
+    import routers.auth
+    from security import hash_password
+
+    real_check = routers.auth.check_password
+
+    def check_while_a_reset_completes(*args, **kwargs):
+        ok = real_check(*args, **kwargs)
+        user_id = str(users.find_one({"email": EMAIL})["_id"])
+        revoke_all(revoked, user_id)
+        users.update_one({"email": EMAIL}, {"$set": {"password_hash": hash_password(NEW)}})
+        revoke_all(revoked, user_id)
+        time.sleep(1.1)  # anything taken from here on is a later whole second
+        return ok
+
+    monkeypatch.setattr(routers.auth, "check_password", check_while_a_reset_completes)
+    signed_in = login(client, OLD)
+    assert signed_in.status_code == 200
+    token = signed_in.json()["access_token"]
+
+    refused = client.post("/api/challenge", headers={"Authorization": f"Bearer {token}"})
+    assert refused.status_code == 401
+    assert refused.json()["detail"] == "This sign-in has ended. Please sign in again."
+
+
 def test_if_sessions_cant_be_ended_the_password_and_link_stay_as_they_were(client, account, outbox):
     from pymongo.errors import ServerSelectionTimeoutError
 
