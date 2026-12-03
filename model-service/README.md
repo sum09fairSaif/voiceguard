@@ -37,6 +37,14 @@ where the embedding takes about half a second and the XLS-R liveness score
 about 1.2 seconds per 4-second window on 2 threads, so 3-5 seconds for a
 passage (AASIST: about 3 seconds a window).
 
+The Space takes two checks at once, so one can be on the GPU while the other
+falls back to the CPU. Each model therefore has its own copy per device
+(`devices.py`): the CPU's loaded at startup, the GPU's made on the first GPU
+check (ZeroGPU only allows the GPU inside the `@spaces.GPU` call). No copy
+is ever moved, so a fallback can't pull a model off the GPU mid-check (#245).
+Making the GPU's liveness copy briefly takes about as much memory again as
+the model on the CPU.
+
 The liveness model only scores audio prepared exactly like its training
 clips, so `liveness.prepare()` repeats `ml/liveness/audio.py`'s steps
 (centre, trim the silence at the ends, bring the speech to -26 dBFS). A
@@ -96,8 +104,8 @@ apt packages in `packages.txt` (ffmpeg) and `requirements.txt`, then runs
 2. In the Space's **Settings → Variables and secrets**, add a secret
    `SERVICE_TOKEN` with a long random value, e.g. from
    `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
-3. Upload the files in this folder (`app.py`, `liveness.py`, `aasist.py`,
-   `ssl_aasist.py`, `LICENSE-AASIST`, `weights/liveness-first-try.pth`,
+3. Upload the files in this folder (`app.py`, `liveness.py`, `devices.py`,
+   `aasist.py`, `ssl_aasist.py`, `LICENSE-AASIST`, `weights/liveness-first-try.pth`,
    `packages.txt`, `requirements.txt`, `README.md`, replacing the Space's
    own README) to the Space, or push them with git. The first build takes
    several minutes, and each start downloads the ECAPA model (about 80 MB)
