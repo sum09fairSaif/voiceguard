@@ -164,22 +164,24 @@ def test_the_real_model_loads_and_scores_repeatably():
 
 
 def test_each_device_has_its_own_copy_and_the_cpu_model_never_moves():
-    # Only where PyTorch is installed (#245): the copy for another device is
-    # separate and scores the same; the CPU's stays on the CPU throughout.
-    torch = pytest.importorskip("torch")
+    # Only where PyTorch is installed (#245): another device's copy is
+    # separate, and the CPU's stays on the CPU while two checks score at once.
+    pytest.importorskip("torch")
     import threading
 
     import liveness
 
     liveness.load_model()
-    assert liveness._models.get("cpu") is liveness._model
-    copy = liveness.copy_to(liveness._model, "cpu")
-    assert copy is not liveness._model
-    assert all(
-        torch.equal(a, b) for a, b in zip(copy.state_dict().values(), liveness._model.state_dict().values(), strict=True)
-    )
-
+    cpu = liveness._models["cpu"]
     expected = liveness.score(tone(3.0))
+
+    # "meta" stands in for the GPU, which this machine may not have.
+    liveness.add_device("meta")
+    other = liveness._models.pop("meta")
+    assert other is not cpu
+    assert {p.device.type for p in other.parameters()} == {"meta"}
+    assert other.state_dict().keys() == cpu.state_dict().keys()
+
     scores = []
     threads = [threading.Thread(target=lambda: scores.append(liveness.score(tone(3.0)))) for _ in range(2)]
     for thread in threads:
@@ -188,16 +190,9 @@ def test_each_device_has_its_own_copy_and_the_cpu_model_never_moves():
         thread.join()
 
     assert scores == [expected, expected]
-    assert next(liveness._model.parameters()).device.type == "cpu"
+    assert liveness._models["cpu"] is cpu
+    assert {p.device.type for p in cpu.parameters()} == {"cpu"}
 
-    # Through the wiring load_model() set up, another device gets a copy
-    # there ("meta" stands in for the GPU, which this machine may not have),
-    # and the CPU's model stays where it was.
-    other = liveness._models.get("meta")
-    assert other is not liveness._model
-    assert {p.device.type for p in other.parameters()} == {"meta"}
-    assert liveness._models.get("meta") is other
-    assert {p.device.type for p in liveness._model.parameters()} == {"cpu"}
 
 def test_the_weights_setting_ignores_stray_spaces_and_line_breaks(monkeypatch):
     # Pasted into the Space's settings, a value can pick up a trailing newline.
@@ -277,7 +272,7 @@ def test_an_xlsr_checkpoint_loads_as_the_xlsr_model(monkeypatch, tmp_path):
     liveness.load_model()
     first = liveness.score(tone(7.0))
 
-    assert isinstance(liveness._model, SslAasist)
+    assert isinstance(liveness._models["cpu"], SslAasist)
     assert liveness.LIVENESS_MODEL == "aasist-xlsr"
     assert isinstance(first, float) and np.isfinite(first)
     assert liveness.score(tone(7.0)) == first

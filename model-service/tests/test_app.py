@@ -234,6 +234,7 @@ def test_without_zerogpu_the_models_run_on_the_cpu(monkeypatch):
 
 def test_on_zerogpu_the_models_run_on_the_gpu(monkeypatch):
     monkeypatch.setattr(service, "spaces", object())
+    monkeypatch.setattr(service, "_models", {"cpu": object(), "cuda": object()})
     monkeypatch.setattr(service, "_run_on_gpu", lambda samples: (["cuda"], 0.0))
 
     assert service.run_models(np.zeros(16000, dtype=np.float32)) == (["cuda"], 0.0)
@@ -244,7 +245,22 @@ def test_falls_back_to_the_cpu_when_no_gpu_is_free(monkeypatch):
         raise RuntimeError("ZeroGPU quota exceeded")
 
     monkeypatch.setattr(service, "spaces", object())
+    monkeypatch.setattr(service, "_models", {"cpu": object(), "cuda": object()})
     monkeypatch.setattr(service, "_run_on_gpu", no_gpu)
+    monkeypatch.setattr(service, "_run", lambda samples, device: ([device], 0.0))
+
+    assert service.run_models(np.zeros(16000, dtype=np.float32)) == (["cpu"], 0.0)
+
+
+def test_on_zerogpu_without_gpu_copies_the_models_run_on_the_cpu(monkeypatch):
+    # Placing the models on the GPU failed at startup: don't spend GPU
+    # quota on a call that can't use it.
+    def gpu(samples):
+        raise AssertionError("asked for the GPU with no models there")
+
+    monkeypatch.setattr(service, "spaces", object())
+    monkeypatch.setattr(service, "_models", {"cpu": object()})
+    monkeypatch.setattr(service, "_run_on_gpu", gpu)
     monkeypatch.setattr(service, "_run", lambda samples, device: ([device], 0.0))
 
     assert service.run_models(np.zeros(16000, dtype=np.float32)) == (["cpu"], 0.0)
@@ -338,13 +354,12 @@ def test_a_gpu_check_and_a_cpu_fallback_at_the_same_time_both_finish(monkeypatch
     import sys
     import threading
 
-    from devices import PerDevice
-
     monkeypatch.setitem(sys.modules, "torch", FakeTorch)
     speaker_cpu, liveness_cpu = FakeDeviceModel("cpu"), FakeDeviceModel("cpu")
-    monkeypatch.setattr(service, "_models", PerDevice(speaker_cpu, FakeDeviceModel))
-    liveness_models = PerDevice(liveness_cpu, lambda device: service.liveness.copy_to(liveness_cpu, device))
+    monkeypatch.setattr(service, "_models", {"cpu": speaker_cpu, "cuda": FakeDeviceModel("cuda")})
+    liveness_models = {"cpu": liveness_cpu}
     monkeypatch.setattr(service.liveness, "_models", liveness_models)
+    service.liveness.add_device("cuda")  # as at startup
     samples = np.sin(np.arange(3 * SAMPLE_RATE) / 10).astype(np.float32)
     start = threading.Barrier(2)
     results, errors = {}, []
@@ -365,29 +380,60 @@ def test_a_gpu_check_and_a_cpu_fallback_at_the_same_time_both_finish(monkeypatch
     assert errors == []
     assert results["cuda"] == results["cpu"] == ([0.1, 0.2, 0.3], 1.5)
     # Each check used its own device's copy, and the CPU's were never moved.
-    assert service._models.get("cuda").ran_on == ["cuda"]
-    assert liveness_models.get("cuda").ran_on == ["cuda"]
+    assert service._models["cuda"].ran_on == ["cuda"]
+    assert liveness_models["cuda"].ran_on == ["cuda"]
     for cpu_model in (speaker_cpu, liveness_cpu):
         assert cpu_model.moves == [] and cpu_model.ran_on == ["cpu"]
 
 
-def test_startup_wires_each_device_to_its_own_speaker_model(monkeypatch):
-    # The real load_models(): the CPU's model is loaded at startup on the
-    # CPU, and another device's is loaded onto that device when first asked.
+def startup(monkeypatch, zerogpu, fail_on=None):
+    """Run the real load_models() with stand-in models; returns the devices
+    the speaker model was loaded on, in order."""
     loaded = []
 
     def load_speaker_model(device):
         loaded.append(device)
+        if device == fail_on:
+            raise RuntimeError("CUDA error")
         return FakeDeviceModel(device)
 
+    def add_device(device):
+        if f"liveness-{device}" == fail_on:
+            raise RuntimeError("CUDA error")
+        real_add_device(device)
+
+    real_add_device = service.liveness.add_device
+    monkeypatch.setattr(service, "spaces", object() if zerogpu else None)
     monkeypatch.setattr(service, "load_speaker_model", load_speaker_model)
-    monkeypatch.setattr(service.liveness, "load_model", lambda: None)
-    monkeypatch.setattr(service, "_models", None)
-
+    monkeypatch.setattr(service, "_models", {})
+    monkeypatch.setattr(service.liveness, "_models", {})
+    monkeypatch.setattr(service.liveness, "load_model", lambda: service.liveness._models.update(cpu=FakeDeviceModel("cpu")))
+    monkeypatch.setattr(service.liveness, "add_device", add_device)
     service.load_models()
+    return loaded
 
-    assert loaded == ["cpu"]
-    gpu = service._models.get("cuda")
-    assert gpu.device == "cuda" and gpu is not service._models.cpu
-    assert service._models.cpu.device == "cpu"
-    assert loaded == ["cpu", "cuda"]
+
+def test_on_zerogpu_startup_places_a_copy_of_each_model_on_the_gpu(monkeypatch):
+    # As ZeroGPU's docs ask: on "cuda" at startup, never made inside the
+    # GPU call, and the CPU's copies stay on the CPU.
+    assert startup(monkeypatch, zerogpu=True) == ["cpu", "cuda"]
+
+    for models in (service._models, service.liveness._models):
+        assert set(models) == {"cpu", "cuda"}
+        assert models["cuda"].device == "cuda" and models["cuda"] is not models["cpu"]
+        assert models["cpu"].device == "cpu" and models["cpu"].moves == []
+
+
+def test_without_zerogpu_startup_loads_the_models_on_the_cpu_only(monkeypatch):
+    assert startup(monkeypatch, zerogpu=False) == ["cpu"]
+
+    assert set(service._models) == set(service.liveness._models) == {"cpu"}
+
+
+@pytest.mark.parametrize("fail_on", ["cuda", "liveness-cuda"])
+def test_if_the_gpu_copies_cant_be_placed_the_service_still_starts_on_the_cpu(monkeypatch, caplog, fail_on):
+    startup(monkeypatch, zerogpu=True, fail_on=fail_on)
+
+    # Neither model is left with a GPU copy, so checks go straight to the CPU.
+    assert set(service._models) == set(service.liveness._models) == {"cpu"}
+    assert "every check will run on the CPU" in caplog.text
