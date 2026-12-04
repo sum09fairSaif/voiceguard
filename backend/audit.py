@@ -1,5 +1,6 @@
 """A record of security events: sign-ups, sign-ins, lockouts, enrollment,
-voice-check decisions, password resets and sign-outs.
+voice-check decisions, password resets, sign-outs, rate-limit hits and pause
+switch changes.
 
 Kept in our own `audit_events` collection for AUDIT_RETENTION_DAYS, and, if
 POSTHOG_API_KEY is set, also sent to PostHog for dashboards and spike alerts.
@@ -15,6 +16,7 @@ import hmac
 import logging
 import queue
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -49,6 +51,13 @@ EVENTS = frozenset(
         "recovery_code_sent",
         "recovery_confirmed",
         "voiceprint_replaced",
+        # A 429 from any limit, with the limit's action word as the reason and
+        # the account's stand-in only when the limit counts by account (#251).
+        "rate_limited",
+        # A pause switch flipped (scripts/switch.py), with the switch's name as
+        # the reason. Who and why stay in the `switches` collection.
+        "switch_paused",
+        "switch_resumed",
     }
 )
 
@@ -71,6 +80,9 @@ SHOWN_TO_USER = frozenset(
         # A reset the user didn't ask for is what this screen is for.
         "password_reset_requested",
         "password_reset",
+        # Likewise a Voice ID replaced, or the code that allows it sent (#20).
+        "recovery_code_sent",
+        "voiceprint_replaced",
     }
 )
 # The most a user is shown at once, newest first.
@@ -153,6 +165,18 @@ def _enqueue(event: str, user: str | None, reason: str | None) -> None:
         # The first drop, then every 100th, so a flood doesn't flood the log too.
         if _dropped % 100 == 1:
             logger.warning("audit_not_recorded where=posthog_queue_full event=%s dropped=%d", event, _dropped)
+
+
+def flush(seconds: float = 3.0) -> bool:
+    """Wait up to `seconds` for queued PostHog events to be sent, for a
+    short-lived script that would otherwise exit before the background thread
+    sends them. True if the queue emptied in time."""
+    deadline = time.monotonic() + seconds
+    while _queue.unfinished_tasks:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 def recent_events(user_id: str, limit: int = ACTIVITY_LIMIT) -> list[dict]:

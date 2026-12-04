@@ -10,11 +10,17 @@ from client_address import client_key
 
 
 class RateLimited(Exception):
-    """The user has made too many requests of this kind for now."""
+    """The user has made too many requests of this kind for now.
 
-    def __init__(self, retry_after: int):
+    `action` names the limit that was hit (e.g. "login", "verify-day") and
+    `account` is the account's id when the limit counts by account, else None.
+    main.py records both as a `rate_limited` security event (#251)."""
+
+    def __init__(self, retry_after: int, action: str | None = None, account: str | None = None):
         super().__init__(f"Rate limited, retry in {retry_after}s.")
         self.retry_after = retry_after
+        self.action = action
+        self.account = account
 
 
 def count_request(
@@ -24,11 +30,17 @@ def count_request(
     limit: int,
     window_seconds: int,
     now: datetime | None = None,
+    account: str | None = None,
+    reason: str | None = None,
 ) -> None:
     """Count one request and raise RateLimited if the user is over `limit`
     for the current window. Windows are fixed blocks of time (e.g. each
     clock hour), so a user can make up to 2 x limit requests either side
-    of a window edge; that's fine for capping cost."""
+    of a window edge; that's fine for capping cost.
+
+    Pass `account` only when `user_id` is an account's id (never an address,
+    a hash of one, a client key or "all"): it is what a hit is recorded
+    under. `reason` overrides the action word recorded for a hit."""
     now = now or datetime.now(UTC)
     window_start = math.floor(now.timestamp() / window_seconds) * window_seconds
     window_end = datetime.fromtimestamp(window_start + window_seconds, UTC)
@@ -41,7 +53,11 @@ def count_request(
         return_document=ReturnDocument.AFTER,
     )
     if counter["count"] > limit:
-        raise RateLimited(retry_after=max(1, math.ceil((window_end - now).total_seconds())))
+        raise RateLimited(
+            retry_after=max(1, math.ceil((window_end - now).total_seconds())),
+            action=reason or action,
+            account=account,
+        )
 
 
 def count_client_request(rate_limits: Collection, action: str, request: Request, limit: int) -> None:
@@ -52,4 +68,6 @@ def count_client_request(rate_limits: Collection, action: str, request: Request,
     key = client_key(request)
     if key is None:
         return
-    count_request(rate_limits, f"{action}-client", key, limit, config.RATE_LIMIT_WINDOW_SECONDS)
+    # Recorded under the plain action word: the client key is a hashed
+    # address, so it never reaches the security events.
+    count_request(rate_limits, f"{action}-client", key, limit, config.RATE_LIMIT_WINDOW_SECONDS, reason=action)

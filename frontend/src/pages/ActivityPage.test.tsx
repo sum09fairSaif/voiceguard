@@ -120,6 +120,19 @@ describe("Activity", () => {
     expect(screen.getByText("Password reset requested").closest("li")).toHaveTextContent("Worth a look");
   });
 
+  it("points out a Voice ID replacement and the recovery code that allows it", async () => {
+    mockGetActivity.mockResolvedValue([
+      { kind: "voiceprint_replaced", at: minutesAgo(1) },
+      { kind: "recovery_code_sent", at: minutesAgo(5) },
+    ]);
+    renderActivity();
+
+    const summary = await screen.findByRole("region", { name: "The last 30 days" });
+    expect(summary).toHaveTextContent("2 worth a look");
+    expect(screen.getByText("Voice ID replaced").closest("li")).toHaveTextContent("Worth a look");
+    expect(screen.getByText("Recovery code sent").closest("li")).toHaveTextContent("Worth a look");
+  });
+
   it("never says which voice check failed", async () => {
     mockGetActivity.mockResolvedValue([{ kind: "voice_check_rejected", at: minutesAgo(1) }]);
     renderActivity();

@@ -232,6 +232,8 @@ ActivityKind = Literal[
     "voice_checks_paused",
     "password_reset_requested",
     "password_reset",
+    "recovery_code_sent",
+    "voiceprint_replaced",
 ]
 
 
