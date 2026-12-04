@@ -186,6 +186,13 @@ def claims_for(token: str, revoked: Callable) -> dict:
     return claims
 
 
+def ensure_session_not_ended(revoked: Collection, claims: dict) -> None:
+    """For a request that runs a while (a voice check): the session was live
+    when it began, but a replacement or reset may have ended it since (#236)."""
+    if is_revoked(revoked, claims["sid"], claims["sub"], session_started(claims)):
+        raise _not_signed_in("This sign-in has ended. Please sign in again.")
+
+
 def get_current_user_id(claims: dict = Depends(get_token_claims)) -> str:
     """For the steps of signing in (passages, voice checks, enrollment): any
     valid token will do."""
