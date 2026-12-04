@@ -11,6 +11,7 @@ import audit
 import config
 import switches
 from audit import SHOWN_TO_USER, hashed, recent_events, track
+from email_sender import get_email_sender
 from main import app
 from rate_limit import RateLimited, count_client_request, count_request
 from security import create_access_token, create_verified_token
@@ -65,6 +66,9 @@ def test_a_per_client_limit_is_recorded_with_the_action_and_no_one(client, audit
 
 
 def test_a_per_address_limit_never_records_the_address(client, audit_events, monkeypatch):
+    # A sender that sends nothing, so a missing email setting can't answer
+    # 503 before the limit is reached.
+    app.dependency_overrides[get_email_sender] = lambda: lambda *args, **kwargs: None
     monkeypatch.setattr(config, "PASSWORD_RESET_EMAIL_LIMIT", 1)
     body = {"email": "sam@example.com"}
     client.post("/api/auth/password-reset", json=body)
