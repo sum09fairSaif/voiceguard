@@ -1087,3 +1087,55 @@ def test_a_check_whose_session_ended_while_it_ran_counts_for_nothing(
     assert response.json()["detail"] == "This sign-in has ended. Please sign in again."
     assert "set-cookie" not in response.headers
     assert voice_failures.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("reading", ["the passage", "wrong words"])
+def test_a_check_against_a_voiceprint_replaced_while_it_ran_counts_for_nothing(
+    client, transcriber, embedder, enrolled, attempt, voiceprints, voice_failures, monkeypatch, reading
+):
+    # The replacement saved the new voice but failed to end the sessions
+    # afterwards (#236): the check still can't count, since it compared
+    # against the old voiceprint.
+    import routers.verify
+
+    real_decide = routers.verify.decide
+
+    def decide_just_after_a_new_voice_is_saved(*args, **kwargs):
+        save_voiceprint(voiceprints, USER_ID, OTHER_VOICE)
+        return real_decide(*args, **kwargs)
+
+    monkeypatch.setattr(routers.verify, "decide", decide_just_after_a_new_voice_is_saved)
+    transcriber.heard = attempt["passage"] if reading == "the passage" else "the quick brown fox jumps over"
+
+    response = submit(client, attempt["id"])
+
+    assert response.status_code == 401
+    assert "set-cookie" not in response.headers
+    assert voice_failures.count_documents({}) == 0
+
+
+def test_a_rejection_counted_just_after_a_replacement_is_taken_back(
+    client, transcriber, embedder, enrolled, attempt, revoked, voiceprints, voice_failures, monkeypatch
+):
+    # The narrow order (#236): the check finds its session still live, then
+    # the replacement saves, ends every session and clears the failed
+    # checks, and only then is the rejection counted. It mustn't stay.
+    import routers.verify
+    from login_lockout import clear_failures, failure_count
+    from sessions import revoke_all
+
+    real_record = routers.verify.record_outcome
+
+    def replaced_just_before_counting(*args, **kwargs):
+        save_voiceprint(voiceprints, USER_ID, OTHER_VOICE)
+        revoke_all(revoked, USER_ID)
+        clear_failures(voice_failures, USER_ID)
+        return real_record(*args, **kwargs)
+
+    monkeypatch.setattr(routers.verify, "record_outcome", replaced_just_before_counting)
+    transcriber.heard = "the quick brown fox jumps over"
+
+    response = submit(client, attempt["id"])
+
+    assert response.status_code == 401
+    assert failure_count(voice_failures, USER_ID) == 0
