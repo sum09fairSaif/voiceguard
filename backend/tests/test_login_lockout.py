@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-from login_lockout import clear_failures, record_failure, seconds_locked
+from login_lockout import clear_failures, failure_count, forget_failure, record_failure, seconds_locked
 
 # A day ahead: the test database deletes records whose expiry has already
 # passed in real time, so the times used here must still be in the future.
@@ -79,3 +79,20 @@ def test_record_is_kept_until_the_lockout_ends(login_failures):
     record = login_failures.find_one()
     assert record["expires_at"].replace(tzinfo=UTC) == NOW + timedelta(seconds=LOCKOUT)
     assert login_failures.index_information()["expires_at_1"]["expireAfterSeconds"] == 0
+
+
+def test_forgetting_the_failure_that_locked_lifts_the_lockout(login_failures):
+    for _ in range(MAX):
+        fail(login_failures)
+    assert seconds_locked(login_failures, "sam@example.com", now=NOW) == LOCKOUT
+
+    forget_failure(login_failures, "sam@example.com", MAX)
+
+    assert seconds_locked(login_failures, "sam@example.com", now=NOW) == 0
+    assert failure_count(login_failures, "sam@example.com", now=NOW) == MAX - 1
+
+
+def test_forgetting_a_failure_with_none_counted_does_nothing(login_failures):
+    forget_failure(login_failures, "sam@example.com", MAX)
+
+    assert login_failures.count_documents({}) == 0
