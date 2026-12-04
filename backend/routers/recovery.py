@@ -1,5 +1,6 @@
-"""Recording a new Voice ID when the voice check keeps failing (#20). See
-recovery.py for the rules; enrolling itself is in routers/enroll.py."""
+"""Recording a new Voice ID: when the voice check keeps failing (#20), or by
+choice from Settings in a voice-verified session (#252). See recovery.py for
+the rules; enrolling itself is in routers/enroll.py."""
 
 import logging
 
@@ -26,14 +27,31 @@ from login_lockout import seconds_locked
 from rate_limit import count_client_request, count_request
 from recovery import code_email, grant
 from schemas import RecoveryCodeRequest, RecoveryCodeSent, RecoveryConfirmed
-from security import get_token_claims
+from security import get_token_claims, is_voice_verified
 from voiceprints import has_voiceprint
 
 logger = logging.getLogger(__name__)
 
+
+def _why_allowed(claims: dict, voice_failures: Collection, user_id: str) -> str | None:
+    """Why this session may replace its Voice ID, as a reason word, or None.
+
+    "settings": the session passed a voice check (password and voice, the
+    fully signed-in session NIST SP 800-63B-4 asks for before binding a new
+    authenticator) and chose to from Settings. "paused": voice checks are
+    paused after failed tries, so the password session is all there is."""
+    if is_voice_verified(claims):
+        return "settings"
+    if seconds_locked(voice_failures, user_id):
+        return "paused"
+    return None
+
+
 router = APIRouter(prefix="/api/recovery", tags=["recovery"])
 
-NOT_PAUSED = "You can record a new Voice ID once voice checks are paused after failed tries."
+NOT_PAUSED = (
+    "To record a new Voice ID, pass the voice check first, or wait until voice checks are paused after failed tries."
+)
 NO_VOICE_ID = "There's no Voice ID to replace yet."
 CODE_SENT = "We've sent a code to your email address."
 CODE_NOT_ACCEPTED = "That code didn't work, or it has expired. Please ask for a new one."
@@ -57,22 +75,24 @@ def send_recovery_code(
     codes: Collection = Depends(get_recovery_codes_collection),
     send: EmailSender = Depends(get_email_sender),
 ) -> RecoveryCodeSent:
-    """Email a code to the account's own address, only while its voice
-    checks are paused. Any earlier code stops working."""
+    """Email a code to the account's own address, for a voice-verified
+    session or while the account's voice checks are paused. Any earlier code
+    stops working."""
     user_id = claims["sub"]
     count_client_request(rate_limits, "recovery_code", request, config.EMAIL_CODE_CLIENT_LIMIT)
     if not has_voiceprint(voiceprints, user_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NO_VOICE_ID)
-    if not seconds_locked(voice_failures, user_id):
+    why = _why_allowed(claims, voice_failures, user_id)
+    if why is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PAUSED)
     count_request(rate_limits, "recovery_code", user_id, config.EMAIL_CODE_SEND_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS)
     user = users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
-    subject, text = code_email(issue_code(codes, user_id))
+    subject, text = code_email(issue_code(codes, user_id), chosen=why == "settings")
     # Sent now, not in the background: the person is signed in, so there's
     # nothing to hide, and a failure (503) should reach them.
     send(user["email"], subject, text, "voice_recovery")
-    logger.info("recovery_code_sent user=%s", user_id)
-    track("recovery_code_sent", user_id)
+    logger.info("recovery_code_sent user=%s why=%s", user_id, why)
+    track("recovery_code_sent", user_id, reason=why)
     return RecoveryCodeSent(detail=CODE_SENT)
 
 
@@ -99,10 +119,12 @@ def confirm_recovery_code(
     count_client_request(rate_limits, "recovery_verify", request, config.EMAIL_CODE_CLIENT_LIMIT)
     # The same rules as asking for the code, checked again (before the code
     # is used up): a code left over after the pause ended, or after a
-    # replacement finished, must not open another recording.
+    # replacement finished (which ends every session), must not open
+    # another recording.
     if not has_voiceprint(voiceprints, user_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NO_VOICE_ID)
-    if not seconds_locked(voice_failures, user_id):
+    why = _why_allowed(claims, voice_failures, user_id)
+    if why is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PAUSED)
     if check_code(codes, user_id, body.code) != CONFIRMED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=CODE_NOT_ACCEPTED)
@@ -113,6 +135,6 @@ def confirm_recovery_code(
     discard_prompts(prompts, user_id)
     if not grant(users, user_id, claims["sid"]):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=CODE_NOT_ACCEPTED)
-    logger.info("recovery_confirmed user=%s", user_id)
-    track("recovery_confirmed", user_id)
+    logger.info("recovery_confirmed user=%s why=%s", user_id, why)
+    track("recovery_confirmed", user_id, reason=why)
     return RecoveryConfirmed(enroll_minutes=config.ENROLL_WINDOW_MINUTES)

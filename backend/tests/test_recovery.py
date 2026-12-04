@@ -13,7 +13,7 @@ from audit import hashed
 from email_sender import EmailUnavailable, get_email_sender
 from main import app
 from recovery import in_recovery_session
-from security import create_access_token
+from security import create_access_token, create_verified_token
 from voice_attempts import record_outcome
 from voiceprints import save_voiceprint
 
@@ -327,3 +327,99 @@ def test_the_code_is_never_logged(client, outbox, account, enrolled, paused, cap
         confirm(client, account, code)
 
     assert code not in caplog.text
+
+
+# --- From Settings, in a voice-verified session (#252) -------------------------
+
+
+def verified(user_id, sid="session-1"):
+    return {"Authorization": f"Bearer {create_verified_token(user_id, sid)}"}
+
+
+def ask_verified(client, user_id, sid="session-1"):
+    return client.post(CODE_URL, headers=verified(user_id, sid))
+
+
+def confirm_verified(client, user_id, code, sid="session-1"):
+    return client.post(VERIFY_URL, json={"code": code}, headers=verified(user_id, sid))
+
+
+def test_a_voice_verified_session_gets_a_code_without_a_pause(client, outbox, account, enrolled, audit_events):
+    response = ask_verified(client, account)
+
+    assert response.status_code == 202
+    [email] = outbox.sent
+    assert email["to"] == EMAIL
+    assert email["purpose"] == "voice_recovery"
+    # Says why, so an owner who didn't ask knows what happened.
+    assert "from Settings" in email["text"]
+    assert "kept failing" not in email["text"]
+    [event] = list(audit_events.find({"event": "recovery_code_sent"}))
+    assert event["reason"] == "settings"
+
+
+def test_a_paused_account_still_says_why(client, outbox, account, enrolled, paused, audit_events):
+    ask(client, account)
+
+    assert "kept failing" in outbox.sent[-1]["text"]
+    [event] = list(audit_events.find({"event": "recovery_code_sent"}))
+    assert event["reason"] == "paused"
+
+
+def test_a_password_only_session_gets_no_code_without_a_pause(client, outbox, account, enrolled):
+    response = ask(client, account)
+
+    assert response.status_code == 409
+    assert "voice check" in response.json()["detail"]
+    assert outbox.sent == []
+
+
+def test_the_code_lets_a_voice_verified_session_record(client, outbox, account, enrolled, users, audit_events):
+    ask_verified(client, account)
+
+    response = confirm_verified(client, account, outbox.last_code())
+
+    assert response.status_code == 200
+    assert response.json() == {"enroll_minutes": config.ENROLL_WINDOW_MINUTES}
+    assert in_recovery_session({"sid": "session-1"}, users.find_one({"_id": ObjectId(account)}))
+    [event] = list(audit_events.find({"event": "recovery_confirmed"}))
+    assert event["reason"] == "settings"
+
+
+def test_a_wrong_code_from_settings_starts_nothing(client, outbox, account, enrolled, users):
+    ask_verified(client, account)
+    wrong = f"{(int(outbox.last_code()) + 1) % 10**6:06d}"
+
+    assert confirm_verified(client, account, wrong).status_code == 400
+    assert "recovery_sid" not in users.find_one({"_id": ObjectId(account)})
+
+
+def test_a_code_from_settings_cant_be_used_by_a_password_only_session(client, outbox, account, enrolled, users):
+    # Asked for while voice-verified; confirmed from a password-only session
+    # (another device, say): refused before the code is used up.
+    ask_verified(client, account)
+    code = outbox.last_code()
+
+    assert confirm(client, account, code, sid="password-only").status_code == 409
+    assert "recovery_sid" not in users.find_one({"_id": ObjectId(account)})
+    assert confirm_verified(client, account, code).status_code == 200
+
+
+def test_settings_has_the_same_limits_as_recovery(client, outbox, account, enrolled):
+    for _ in range(config.EMAIL_CODE_SEND_LIMIT):
+        assert ask_verified(client, account).status_code == 202
+
+    assert ask_verified(client, account).status_code == 429
+
+
+def test_settings_needs_a_voice_id_to_replace(client, outbox, account):
+    assert ask_verified(client, account).status_code == 409
+    assert outbox.sent == []
+
+
+def test_settings_pauses_with_enrollment(client, outbox, account, enrolled, switch_store):
+    switches.set_switch(switch_store, "enrollment", False, by="tester", reason="test")
+    switches._cache.clear()
+
+    assert ask_verified(client, account).status_code == 503
+    assert outbox.sent == []
