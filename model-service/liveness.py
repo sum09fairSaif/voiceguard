@@ -25,8 +25,6 @@ import os
 
 import numpy as np
 
-from devices import PerDevice
-
 # The weights file. The repo holds the small AASIST one (1.2 MB); the XLS-R
 # one (1.26 GB) is too big for git, so on the Space it's uploaded beside the
 # code and LIVENESS_WEIGHTS points at it. Spaces and line breaks around the
@@ -69,10 +67,10 @@ MODEL_CONFIG = {
     "pool_ratios": [0.5, 0.7, 0.5, 0.5], "temperatures": [2.0, 2.0, 100.0, 100.0],
 }
 
-# The loaded model on the CPU, and a copy for each other device it runs on
-# (see devices.py): set once by load_model(), then never moved.
-_model = None
-_models: PerDevice | None = None
+# The model for each device it runs on, by device name: "cpu" from
+# load_model(), others from add_device(), all at startup. Then only read,
+# never moved, so two checks on different devices can run at once (#245).
+_models: dict = {}
 
 
 def _remove_dc(samples: np.ndarray) -> np.ndarray:
@@ -143,24 +141,25 @@ def lowest_score(windows: np.ndarray, score_batch) -> float:
 
 
 def load_model() -> None:
-    """Load the model on the CPU. ZeroGPU only allows the GPU inside a
-    @spaces.GPU function, so the GPU's copy is made the first time score()
-    runs there."""
-    global _model, _models
+    """Load the model on the CPU. On ZeroGPU, app.load_models() then adds
+    the GPU's copy with add_device()."""
     # Imported here so tests can run without PyTorch installed.
     import torch
 
     # weights_only stops the file running code when it's loaded.
     state = torch.load(WEIGHTS, map_location="cpu", weights_only=True)
-    _model = build_model(state)
-    _model.load_state_dict(state)
-    _model.eval()
-    _models = PerDevice(_model, lambda device: copy_to(_model, device))
+    model = build_model(state)
+    model.load_state_dict(state)
+    model.eval()
+    _models.clear()
+    _models["cpu"] = model
 
 
-def copy_to(model, device: str):
-    """A copy of `model` on `device`; `model` itself stays where it is."""
-    return copy.deepcopy(model).to(device)
+def add_device(device: str) -> None:
+    """Put a copy of the model on `device`. The CPU's model stays where it
+    is. Only at startup, before any check runs: making the copy briefly
+    needs about as much memory again as the model."""
+    _models[device] = copy.deepcopy(_models["cpu"]).to(device)
 
 
 def build_model(state: dict):
@@ -191,9 +190,7 @@ def score(samples: np.ndarray, device: str = "cpu") -> float | None:
     windows = prepare(samples)
     if windows is None:
         return None
-    # This device's own copy, never moved, so a check on another device
-    # can't pull it away mid-check (#245).
-    model = _models.get(device)
+    model = _models[device]  # this device's own copy, never moved (#245)
 
     def score_batch(batch: np.ndarray) -> np.ndarray:
         with torch.inference_mode():
