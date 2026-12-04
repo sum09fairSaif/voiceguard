@@ -3,7 +3,14 @@ from cryptography.fernet import Fernet
 
 import config
 from identity_check import IdentityUnavailable
-from voiceprints import build_voiceprint, has_voiceprint, load_voiceprint, save_voiceprint
+from voiceprints import (
+    build_voiceprint,
+    has_voiceprint,
+    load_voiceprint,
+    load_voiceprint_and_version,
+    save_voiceprint,
+    voiceprint_version,
+)
 
 USER_ID = "user-1"
 VOICEPRINT = [0.123456, -0.5, 0.25]
@@ -77,3 +84,22 @@ def test_has_voiceprint_only_for_the_current_model(voiceprints, monkeypatch):
 
     monkeypatch.setattr(config, "EMBEDDING_MODEL", "some/other-model")
     assert has_voiceprint(voiceprints, USER_ID) is False
+
+
+def test_every_save_gives_the_voiceprint_a_new_version(voiceprints):
+    # How a voice check tells that a replacement happened while it ran (#236).
+    assert voiceprint_version(voiceprints, USER_ID) is None
+    save_voiceprint(voiceprints, USER_ID, VOICEPRINT)
+    first = voiceprint_version(voiceprints, USER_ID)
+    save_voiceprint(voiceprints, USER_ID, VOICEPRINT)
+
+    assert first is not None
+    assert voiceprint_version(voiceprints, USER_ID) not in (None, first)
+    assert load_voiceprint_and_version(voiceprints, USER_ID) == (VOICEPRINT, voiceprint_version(voiceprints, USER_ID))
+
+
+def test_a_voiceprint_from_before_versions_has_none(voiceprints):
+    save_voiceprint(voiceprints, USER_ID, VOICEPRINT)
+    voiceprints.update_one({"_id": USER_ID}, {"$unset": {"version": ""}})
+
+    assert load_voiceprint_and_version(voiceprints, USER_ID) == (VOICEPRINT, None)

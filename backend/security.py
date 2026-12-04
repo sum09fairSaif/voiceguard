@@ -181,9 +181,16 @@ def claims_for(token: str, revoked: Callable) -> dict:
     except jwt.InvalidTokenError:
         raise _not_signed_in("Your login token is not valid. Please sign in again.")
     # Only now the database: a database error here is a 503, never access.
-    if is_revoked(revoked(), claims["sid"], claims["sub"], session_started(claims)):
-        raise _not_signed_in("This sign-in has ended. Please sign in again.")
+    ensure_session_not_ended(revoked(), claims)
     return claims
+
+
+def ensure_session_not_ended(revoked: Collection, claims: dict) -> None:
+    """Every request checks this on the way in (claims_for). A request that
+    runs a while (a voice check) checks again before it acts: a replacement
+    or reset may have ended the session since (#236)."""
+    if is_revoked(revoked, claims["sid"], claims["sub"], session_started(claims)):
+        raise _not_signed_in("This sign-in has ended. Please sign in again.")
 
 
 def get_current_user_id(claims: dict = Depends(get_token_claims)) -> str:

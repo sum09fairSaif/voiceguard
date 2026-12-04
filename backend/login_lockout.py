@@ -92,6 +92,25 @@ def record_failure(
     return lockout_seconds
 
 
+def forget_failure(login_failures: Collection, subject: str, max_failures: int) -> None:
+    """Take back one failure counted by record_failure, and the lockout too
+    if it no longer reaches `max_failures`. For a failure found afterwards
+    not to count (#236)."""
+    key = _key(subject)
+    record = login_failures.find_one_and_update(
+        {"_id": key, "failures": {"$gt": 0}},
+        {"$inc": {"failures": -1}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if record is not None and record["failures"] < max_failures:
+        # Conditional, so a failure counted meanwhile that reaches the limit
+        # again keeps its lockout.
+        login_failures.update_one(
+            {"_id": key, "failures": {"$lt": max_failures}},
+            {"$unset": {"locked_until": ""}},
+        )
+
+
 def login_subjects(client: str | None, email: str) -> tuple[str, str]:
     """The two wrong-password counts for an email: this client's, and
     everyone's together. An unknown client (no trusted address) shares one
