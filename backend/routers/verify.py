@@ -26,12 +26,19 @@ from identity_check import IdentityResult, IdentityUnavailable, check_identity
 from liveness_check import LivenessResult, check_liveness
 from rate_limit import count_client_request, count_request
 from schemas import ContentScore, VerifyResponse
-from security import create_verified_token, get_current_user_id, get_token_claims, session_started
+from security import (
+    create_verified_token,
+    ensure_session_not_ended,
+    get_current_user_id,
+    get_token_claims,
+    session_started,
+)
 from session_cookie import set_session_cookie
+from sessions import revoked_sessions
 from transcription import Transcriber, get_transcriber, transcribe_and_log
 from transcription_budget import release_transcription, reserve_transcription
-from voice_attempts import ensure_not_locked, record_outcome
-from voiceprints import load_voiceprint
+from voice_attempts import ensure_not_locked, forget_rejection, record_outcome
+from voiceprints import load_voiceprint_and_version, voiceprint_version
 
 router = APIRouter(prefix="/api", tags=["verify"])
 
@@ -68,6 +75,7 @@ def verify(
     users: Collection = Depends(get_users_collection),
     transcribe: Transcriber = Depends(get_transcriber),
     embed: Embedder | None = Depends(get_embedder),
+    revoked=Depends(revoked_sessions),
 ) -> VerifyResponse:
     # Checked before the passage is used up, so a refused request doesn't
     # cost the user their passage.
@@ -80,7 +88,7 @@ def verify(
 
     # None if the user hasn't enrolled. Checked before the passage is used
     # up, so a misconfigured server doesn't cost the user their passage.
-    voiceprint = load_voiceprint(voiceprints, user_id)
+    voiceprint, version = load_voiceprint_and_version(voiceprints, user_id)
     if voiceprint is not None and embed is None:
         raise IdentityUnavailable("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
 
@@ -131,7 +139,21 @@ def verify(
             liveness.passed,
         )
     result = decide(content, identity, liveness)
+    # The check takes a while. If a new Voice ID (#20) or a password reset
+    # happened meanwhile, the outcome counts for nothing (#236): it may have
+    # used the old voiceprint, and a rejection mustn't pause the checks a
+    # replacement just cleared.
+    _ensure_still_counts(revoked(), claims, voiceprints, user_id, version)
     attempts_left = record_outcome(voice_failures, user_id, result.decision)
+    # And again now that it's counted, for a replacement that cleared the
+    # failed checks in between: then this rejection is taken back. Also
+    # before any token is made.
+    try:
+        _ensure_still_counts(revoked(), claims, voiceprints, user_id, version)
+    except HTTPException:
+        if result.decision == "rejected":
+            forget_rejection(voice_failures, user_id)
+        raise
     if result.decision == "rejected":
         # The words' outcome too: with VERIFY_CHECK_DETAILS off, the log is
         # the only place that says which check failed. Counts only, never
@@ -206,6 +228,22 @@ def _record_sign_in(users: Collection, user_id: str) -> None:
         )
     except PyMongoError as exc:
         logger.warning("sign_in_history_not_saved user=%s reason=%s", user_id, type(exc).__name__)
+
+
+def _ensure_still_counts(
+    revoked: Collection, claims: dict, voiceprints: Collection, user_id: str, version: str | None
+) -> None:
+    """A 401 if this check's outcome can't count any more: its session has
+    ended, or the voiceprint it was compared with has been replaced. The
+    second holds even if the replacement's sessions failed to end (#236)."""
+    ensure_session_not_ended(revoked, claims)
+    if voiceprint_version(voiceprints, user_id) != version:
+        logger.info("voice_check_outdated user=%s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This sign-in has ended. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 def _identity_status(identity: IdentityResult | None) -> str:
