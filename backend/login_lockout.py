@@ -74,7 +74,9 @@ def record_failure(
             record = login_failures.find_one_and_update(
                 {"_id": key, "window_ends": {"$lte": now}},
                 {
-                    "$set": {"failures": 1, "window_ends": window_end, "expires_at": window_end},
+                    # "keyed" marks a row made under a keyed hash, so the
+                    # one-off clean-up after #270 leaves it alone.
+                    "$set": {"failures": 1, "window_ends": window_end, "expires_at": window_end, "keyed": True},
                     "$unset": {"locked_until": ""},
                 },
                 upsert=True,

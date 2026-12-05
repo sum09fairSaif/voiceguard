@@ -148,12 +148,16 @@ Render, from `backend/` with the venv active and the team's `.env`:
     python scripts/clear_address_counters.py          # counts only
     python scripts/clear_address_counters.py --yes    # deletes
 
-It deletes every sign-in lockout record and the per-address email-code and
-reset-request counters. The old ones were kept under a plain hash of the email
-address; deleting them now, instead of waiting up to an hour for them to
-expire, means no copy of the database can match them against a list of
-addresses. It costs nothing more than the deploy: those counts restart anyway,
-because their keys change. Running it twice is harmless.
+It deletes the sign-in lockout records and per-address email-code and
+reset-request counters left from before #270, which were kept under a plain
+hash of the email address. Deleting them now, instead of waiting up to an hour
+for them to expire, means no copy of the database can match them against a
+list of addresses. It costs nothing more than the deploy: those old rows
+stopped counting when the keys changed.
+
+It keeps every lockout and counter made since the deploy (they're marked
+`keyed: true`), so there's no need to pause anything first: an active lockout
+or count is never reset, whenever it runs. Running it again is harmless.
 
 ## Who to tell
 
