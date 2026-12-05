@@ -49,6 +49,9 @@ EVENTS = frozenset(
         "recovery_code_sent",
         "recovery_confirmed",
         "voiceprint_replaced",
+        # An account deleted by its owner, from Settings (#253). Kept, like
+        # every event, until it expires; never shown (the account is gone).
+        "account_deleted",
     }
 )
 

@@ -75,6 +75,12 @@ beforeEach(() => {
 });
 
 describe("SignInPage", () => {
+  it("confirms a deleted account (#253)", () => {
+    renderApp({ accountDeleted: true });
+
+    expect(screen.getByRole("status")).toHaveTextContent(/your account has been deleted/i);
+  });
+
   it("shows the Figma heading, fields and links", () => {
     renderApp();
     expect(screen.getByRole("heading", { name: "Welcome back." })).toBeInTheDocument();

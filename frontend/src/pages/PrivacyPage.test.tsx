@@ -26,10 +26,15 @@ describe("Privacy note", () => {
     expect(screen.getByText(/deleted from our database after 30 days/)).toHaveTextContent(/copy also goes to PostHog/);
   });
 
-  it("says deleting an account isn't available yet, and gives no address that might not be read", () => {
+  it("says how deleting an account works and what is kept, and gives no address that might not be read", () => {
     renderPage();
 
-    expect(screen.getByText(/Deleting an account isn’t available yet/)).toBeInTheDocument();
+    const deleting = screen.getByRole("region", { name: "Deleting your account" });
+    expect(deleting).toHaveTextContent(/from Settings/);
+    expect(deleting).toHaveTextContent(/can’t be undone/);
+    expect(deleting).toHaveTextContent(/30 days/);
+    expect(deleting).toHaveTextContent(/PostHog/);
+    expect(screen.queryByText(/isn’t available yet/)).not.toBeInTheDocument();
     expect(screen.queryByText(/@/)).not.toBeInTheDocument();
   });
 });
