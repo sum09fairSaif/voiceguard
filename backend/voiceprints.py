@@ -1,5 +1,6 @@
 import json
 import math
+import uuid
 from datetime import UTC, datetime
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -54,6 +55,9 @@ def save_voiceprint(voiceprints: Collection, user_id: str, embedding: list[float
             # A voiceprint only compares with embeddings from the same model.
             "model": config.EMBEDDING_MODEL,
             "created_at": datetime.now(UTC),
+            # New on every save, so a voice check can tell that the
+            # voiceprint it compared against was replaced meanwhile (#236).
+            "version": uuid.uuid4().hex,
         },
         upsert=True,
     )
@@ -68,7 +72,24 @@ def has_voiceprint(voiceprints: Collection, user_id: str) -> bool:
 def load_voiceprint(voiceprints: Collection, user_id: str) -> list[float] | None:
     """Return the user's decrypted voiceprint, or None if they haven't
     enrolled (or enrolled with a different model, so must enroll again)."""
+    return load_voiceprint_and_version(voiceprints, user_id)[0]
+
+
+def load_voiceprint_and_version(voiceprints: Collection, user_id: str) -> tuple[list[float] | None, str | None]:
+    """The voiceprint as load_voiceprint gives it, and the version it was
+    read at (see voiceprint_version), from one read."""
     record = voiceprints.find_one({"_id": user_id})
+    version = _version_of(record)
     if record is None or record.get("model") != config.EMBEDDING_MODEL:
-        return None
-    return decrypt_embedding(record["voiceprint"])
+        return None, version
+    return decrypt_embedding(record["voiceprint"]), version
+
+
+def voiceprint_version(voiceprints: Collection, user_id: str) -> str | None:
+    """Changes whenever the voiceprint is saved. None if there's none, or it
+    was saved before versions were kept (any save after that changes it)."""
+    return _version_of(voiceprints.find_one({"_id": user_id}, {"version": 1}))
+
+
+def _version_of(record: dict | None) -> str | None:
+    return None if record is None else record.get("version")

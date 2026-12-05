@@ -3,7 +3,6 @@ import logging
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pymongo.collection import Collection
-from pymongo.errors import PyMongoError
 
 import config
 import switches
@@ -44,7 +43,7 @@ from rate_limit import count_client_request, count_request
 from recovery import clear_grant, in_recovery_session, replaced_email
 from schemas import EnrollmentStatus
 from security import get_current_user_id, get_token_claims
-from sessions import revoke_all, revoked_sessions
+from sessions import revoke_all, revoke_all_again, revoked_sessions
 from transcription import AudioNotUnderstood, Transcriber, get_transcriber, transcribe_and_log
 from transcription_budget import reserve_transcription
 from voiceprints import build_voiceprint, has_voiceprint, save_voiceprint
@@ -203,13 +202,9 @@ def add_enrollment_sample(
             logger.info("enrolled user=%s samples=%d replaced=%s", user_id, len(samples), replacing)
             if replacing:
                 # And again now that it's saved: a sign-in that started after
-                # the first line could still be checked against the old voice,
-                # so it ends too (#236). The new voice is already saved, so a
-                # failure here is logged and the replacement carries on.
-                try:
-                    revoke_all(revoked(), user_id)
-                except PyMongoError:
-                    logger.exception("voiceprint_replaced_second_revoke_failed user=%s", user_id)
+                # the first line could have been checked against the old
+                # voice, so it ends too (#236). Don't remove either line.
+                revoke_all_again(revoked(), user_id, logger, "voiceprint_replaced_second_revoke_failed")
                 _finish_replacing(users, voice_failures, send, user_id)
             else:
                 track("enrolled", user_id)
@@ -218,10 +213,10 @@ def add_enrollment_sample(
 
 def _finish_replacing(users: Collection, voice_failures: Collection, send: EmailSender | None, user_id: str) -> None:
     """After a new Voice ID replaces the old one (#20): it never opens the
-    account by itself. Every session has already ended (before the save), so
-    the person signs in again and passes a voice check with the new voice;
-    the failed checks that paused them are forgotten; the owner is told by
-    email."""
+    account by itself. Every session has already ended, once before the save
+    and once after it (#236), so the person signs in again and passes a
+    voice check with the new voice; the failed checks that paused them are
+    forgotten; the owner is told by email."""
     clear_grant(users, user_id)
     clear_failures(voice_failures, user_id)
     track("voiceprint_replaced", user_id)

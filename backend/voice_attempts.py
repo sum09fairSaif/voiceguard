@@ -14,7 +14,7 @@ checks. That's when the user can record a new Voice ID with an emailed code
 from pymongo.collection import Collection
 
 import config
-from login_lockout import clear_failures, failure_count, record_failure, seconds_locked
+from login_lockout import clear_failures, failure_count, forget_failure, record_failure, seconds_locked
 
 
 class VoiceLockedOut(Exception):
@@ -49,3 +49,9 @@ def record_outcome(voice_failures: Collection, user_id: str, decision: str) -> i
         if locked:
             return 0
     return max(0, config.VOICE_MAX_FAILURES - failure_count(voice_failures, user_id))
+
+
+def forget_rejection(voice_failures: Collection, user_id: str) -> None:
+    """Take back a rejection record_outcome counted, for a check found
+    afterwards to count for nothing (#236)."""
+    forget_failure(voice_failures, user_id, config.VOICE_MAX_FAILURES)

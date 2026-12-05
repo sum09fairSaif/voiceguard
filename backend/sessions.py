@@ -15,11 +15,12 @@ it fall back to when they were issued. Sessions that start afterwards (the
 user signing in with the new password) aren't affected.
 """
 
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from pymongo.collection import Collection
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 import config
 from db import get_revoked_sessions_collection
@@ -76,6 +77,22 @@ def revoke_all(revoked: Collection, user_id: str, now: datetime | None = None) -
         {"$max": {"before": now, "expires_at": now + keep_for()}},
         upsert=True,
     )
+
+
+def revoke_all_again(revoked: Collection, user_id: str, logger: logging.Logger, event: str) -> None:
+    """The second "end every session", once a new password or Voice ID is
+    saved (#236): a sign-in that started after the first one, but read the
+    old password or could be checked against the old voice, ends too.
+
+    The change is already saved by then, so a database failure here is
+    logged as `event` and the caller carries on. That leaves only a session
+    that started in the moment between the two lines: every session from
+    before already ended at the first, and a voice check that used the old
+    voiceprint counts for nothing anyway (routers/verify.py)."""
+    try:
+        revoke_all(revoked, user_id)
+    except PyMongoError:
+        logger.exception("%s user=%s", event, user_id)
 
 
 def is_revoked(revoked: Collection, sid: str, user_id: str | None = None, session_started: float | None = None) -> bool:

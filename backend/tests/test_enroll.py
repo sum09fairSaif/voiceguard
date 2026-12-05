@@ -1117,28 +1117,25 @@ def test_a_new_recording_must_still_pass_the_checks(client, embedder, recovering
     assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
 
 
-def test_a_sign_in_that_started_during_the_replacement_ends_too(client, embedder, recovering, revoked, monkeypatch):
+def test_a_sign_in_that_started_during_the_replacement_ends_too(client, embedder, recovering, monkeypatch):
     # The bad order (#236): the replacement ends every session, then someone
     # signs in (and could be checked against the old voice), then the new
-    # voice is saved. The sign-in started after the first line.
-    import time
-
+    # voice is saved. The first line is drawn a minute back, so the sign-in
+    # starts after it without waiting on the clock.
     import routers.enroll
 
+    real_revoke_all = routers.enroll.revoke_all
     real_save = routers.enroll.save_voiceprint
     sign_in_started = {}
 
+    def first_line_a_minute_ago(revoked, user_id):
+        real_revoke_all(revoked, user_id, now=datetime.now(UTC) - timedelta(minutes=1))
+
     def save_while_someone_signs_in(*args, **kwargs):
-        time.sleep(1.1)  # a later whole second than the first line
         sign_in_started["at"] = datetime.now(UTC)
-        # The precondition, checked rather than assumed (e.g. if the clock
-        # moved back): this sign-in must start after the first line, or the
-        # first line alone would end it and the test would prove nothing.
-        line = revoked.find_one({"_id": f"user:{USER_ID}"})["before"]
-        line = line if line.tzinfo else line.replace(tzinfo=UTC)
-        assert int(sign_in_started["at"].timestamp()) > line.timestamp()
         return real_save(*args, **kwargs)
 
+    monkeypatch.setattr(routers.enroll, "revoke_all", first_line_a_minute_ago)
     monkeypatch.setattr(routers.enroll, "save_voiceprint", save_while_someone_signs_in)
     for _ in range(config.ENROLL_SAMPLES_REQUIRED):
         send(client, headers=recovery_session())
@@ -1153,9 +1150,10 @@ def test_if_the_second_sign_out_fails_the_replacement_still_completes(
     from pymongo.errors import ServerSelectionTimeoutError
 
     import routers.enroll
+    import sessions
     from login_lockout import seconds_locked
 
-    real_revoke_all = routers.enroll.revoke_all
+    real_revoke_all = sessions.revoke_all
     calls = []
 
     def fails_the_second_time(*args, **kwargs):
@@ -1164,7 +1162,9 @@ def test_if_the_second_sign_out_fails_the_replacement_still_completes(
             raise ServerSelectionTimeoutError("database unreachable")
         return real_revoke_all(*args, **kwargs)
 
+    # The first line is drawn in the router, the second in sessions.py.
     monkeypatch.setattr(routers.enroll, "revoke_all", fails_the_second_time)
+    monkeypatch.setattr(sessions, "revoke_all", fails_the_second_time)
     other_device = recovery_session("someone-else")
     with caplog.at_level(logging.ERROR, logger="voiceguard.enroll"):
         for _ in range(config.ENROLL_SAMPLES_REQUIRED):
