@@ -15,6 +15,7 @@ limits and the all-users backstops still apply.
 """
 
 import hashlib
+import hmac
 import ipaddress
 import logging
 
@@ -65,8 +66,21 @@ def client_address(request: Request) -> str | None:
     return address
 
 
+def _key() -> bytes:
+    # Derived from JWT_SECRET, so no new setting is needed, under its own
+    # label: the audit stand-ins (audit.py) use another, so the two kinds of
+    # hash can't be compared. A plain hash could be reversed: there are only
+    # about 4.3 billion IPv4 addresses, so anyone with a copy of the database
+    # could hash them all (#254). Rotating JWT_SECRET only restarts the
+    # per-client counts early.
+    return hmac.new(config.JWT_SECRET.encode("utf-8"), b"voiceguard-client-address", hashlib.sha256).digest()
+
+
 def client_key(request: Request) -> str | None:
-    """A hash of the client's address, so limits never store addresses in
-    clear; None if the client can't be told."""
+    """A keyed hash of the client's address, so limits and lockouts never
+    store an address, or anything that leads back to one without the
+    server's secret; None if the client can't be told."""
     address = client_address(request)
-    return hashlib.sha256(address.encode("utf-8")).hexdigest()[:32] if address else None
+    if not address:
+        return None
+    return hmac.new(_key(), address.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
