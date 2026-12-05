@@ -172,6 +172,13 @@ def _audit_in_memory(audit_events):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _a_server_secret(monkeypatch):
+    # Keyed hashes (keyed_hash.py) refuse an empty JWT_SECRET, and CI sets
+    # none: every test gets a random one, as the client fixture always did.
+    monkeypatch.setattr(config, "JWT_SECRET", secrets.token_urlsafe(32))
+
+
 @pytest.fixture
 def client(
     users, challenges, rate_limits, voiceprints, enrollments, enroll_prompts, login_failures, voice_failures,

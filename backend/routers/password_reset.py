@@ -18,7 +18,7 @@ from db import (
     get_users_collection,
 )
 from email_sender import EmailSender, EmailUnavailable, get_email_sender
-from keyed_hash import address_key
+from keyed_hash import PASSWORD_RESET, address_key
 from login_lockout import clear_failures, login_subjects
 from password_policy import password_problem
 from password_reset import find_token, issue_token, reset_email, use_token
@@ -58,7 +58,7 @@ def request_reset(
         "password_reset_email",
         # A keyed hash, like the sign-in lockout: the counters never keep
         # addresses, or anything that leads back to one (#270).
-        address_key(email),
+        address_key(PASSWORD_RESET, email),
         config.PASSWORD_RESET_EMAIL_LIMIT,
         config.RATE_LIMIT_WINDOW_SECONDS,
     )

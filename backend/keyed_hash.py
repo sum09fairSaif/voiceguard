@@ -13,20 +13,28 @@ import hmac
 
 import config
 
-# One label per purpose. Never reuse one for a different kind of value.
+# One label per purpose. Never reuse one for a different kind of value, or
+# for another action on the same kind: hashes under one label can be linked
+# to each other, so a shared one would tie an address's email-code requests
+# to its reset requests.
 LOCKOUT = b"voiceguard-lockout"
-EMAIL_ADDRESS = b"voiceguard-email-address"
+EMAIL_CODE = b"voiceguard-email-code-address"
+PASSWORD_RESET = b"voiceguard-password-reset-address"
 
 
 def keyed_hash(label: bytes, value: str) -> str:
     """A stable, keyed SHA-256 of `value` (64 hex characters): the same value
     and label always give the same result, and nothing leads back to the
-    value without the server's secret."""
+    value without the server's secret. Raises config.NotConfigured (503)
+    without one: a key made from an empty secret is one anyone can make."""
+    if not config.JWT_SECRET:
+        raise config.NotConfigured("JWT_SECRET is not set. Add it to your .env file.")
     key = hmac.new(config.JWT_SECRET.encode("utf-8"), label, hashlib.sha256).digest()
     return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def address_key(email: str) -> str:
+def address_key(label: bytes, email: str) -> str:
     """What a per-address counter is kept under: never the address itself.
-    Not case-sensitive, like the accounts' own addresses."""
-    return keyed_hash(EMAIL_ADDRESS, email.lower())
+    `label` names the action (EMAIL_CODE, PASSWORD_RESET). Not
+    case-sensitive, like the accounts' own addresses."""
+    return keyed_hash(label, email.lower())
