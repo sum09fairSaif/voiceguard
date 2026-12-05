@@ -49,6 +49,12 @@ def request_reset(
     same either way, and the email is sent after the answer, so how long the
     answer takes doesn't give it away either."""
     email = body.email.lower()
+    # A keyed hash, like the sign-in lockout: the counters never keep
+    # addresses, or anything that leads back to one (#270). Made before
+    # anything is counted: without JWT_SECRET it raises (503), and counting
+    # first would use up everyone's shared allowance on requests that can't
+    # succeed, blocking resets for the rest of the window once it's fixed.
+    address = address_key(RESET_REQUEST, email)
     # Both limits count every request, account or not.
     count_request(
         rate_limits, "password_reset", "all", config.PASSWORD_RESET_RATE_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS
@@ -56,9 +62,7 @@ def request_reset(
     count_request(
         rate_limits,
         "password_reset_email",
-        # A keyed hash, like the sign-in lockout: the counters never keep
-        # addresses, or anything that leads back to one (#270).
-        address_key(RESET_REQUEST, email),
+        address,
         config.PASSWORD_RESET_EMAIL_LIMIT,
         config.RATE_LIMIT_WINDOW_SECONDS,
     )

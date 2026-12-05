@@ -64,6 +64,22 @@ def test_an_empty_secret_is_refused(monkeypatch):
         address_key(EMAIL_CODE, EMAIL)
 
 
+def test_a_reset_without_a_secret_uses_up_no_allowance(client, rate_limits, monkeypatch):
+    # Refused before anything is counted, so the shared reset cap isn't
+    # spent on requests that can't succeed and resets work once it's fixed.
+    from email_sender import get_email_sender
+    from main import app
+
+    # A sender, so the route itself runs (not a 503 for missing email settings).
+    app.dependency_overrides[get_email_sender] = lambda: lambda *args, **kwargs: None
+    monkeypatch.setattr(config, "JWT_SECRET", "")
+
+    for _ in range(3):
+        assert client.post("/api/auth/password-reset", json={"email": EMAIL}).status_code == 503
+
+    assert rate_limits.count_documents({}) == 0
+
+
 def test_a_sign_in_without_a_secret_is_a_503_that_names_nothing(client, monkeypatch):
     monkeypatch.setattr(config, "JWT_SECRET", "")
 
