@@ -405,6 +405,43 @@ def test_a_code_from_settings_cant_be_used_by_a_password_only_session(client, ou
     assert confirm_verified(client, account, code).status_code == 200
 
 
+def test_a_code_from_settings_stays_with_its_session_after_a_pause(
+    client, outbox, account, enrolled, users, voice_failures
+):
+    # Asked for from Settings; then failed checks on another device pause the
+    # account, so a password-only session there passes the pause rule. The
+    # code still belongs to the session that asked, as a Settings code.
+    ask_verified(client, account)
+    code = outbox.last_code()
+    for _ in range(config.VOICE_MAX_FAILURES):
+        record_outcome(voice_failures, account, "rejected")
+
+    assert confirm(client, account, code, sid="other-device").status_code == 400
+    # Not even the same session, once it's no longer voice-verified.
+    assert confirm(client, account, code).status_code == 400
+    assert "recovery_sid" not in users.find_one({"_id": ObjectId(account)})
+    # Those tries didn't count against the code.
+    assert confirm_verified(client, account, code).status_code == 200
+    assert in_recovery_session({"sid": "session-1"}, users.find_one({"_id": ObjectId(account)}))
+
+
+def test_a_code_asked_for_while_paused_works_only_in_that_session(client, outbox, account, enrolled, paused, users):
+    ask(client, account)
+    code = outbox.last_code()
+
+    for _ in range(config.EMAIL_CODE_MAX_TRIES):
+        assert confirm(client, account, code, sid="other-device").status_code == 400
+    assert "recovery_sid" not in users.find_one({"_id": ObjectId(account)})
+    assert confirm(client, account, code).status_code == 200
+
+
+def test_the_code_record_keeps_the_session_and_reason(client, outbox, account, enrolled, recovery_codes):
+    ask_verified(client, account)
+
+    record = recovery_codes.find_one({"_id": account})
+    assert (record["sid"], record["why"]) == ("session-1", "settings")
+
+
 def test_settings_has_the_same_limits_as_recovery(client, outbox, account, enrolled):
     for _ in range(config.EMAIL_CODE_SEND_LIMIT):
         assert ask_verified(client, account).status_code == 202

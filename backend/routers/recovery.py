@@ -47,6 +47,14 @@ def _why_allowed(claims: dict, voice_failures: Collection, user_id: str) -> str 
     return None
 
 
+def _binding(claims: dict, why: str) -> dict:
+    """Kept with the code, and required again to use it: the session that
+    asked, and why it was allowed to. Without this a code asked for from
+    Settings could be used by a password-only session (on another device,
+    say) once failed voice checks had paused the account."""
+    return {"sid": claims["sid"], "why": why}
+
+
 router = APIRouter(prefix="/api/recovery", tags=["recovery"])
 
 NOT_PAUSED = (
@@ -87,7 +95,7 @@ def send_recovery_code(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PAUSED)
     count_request(rate_limits, "recovery_code", user_id, config.EMAIL_CODE_SEND_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS)
     user = users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
-    subject, text = code_email(issue_code(codes, user_id), chosen=why == "settings")
+    subject, text = code_email(issue_code(codes, user_id, bound=_binding(claims, why)), chosen=why == "settings")
     # Sent now, not in the background: the person is signed in, so there's
     # nothing to hide, and a failure (503) should reach them.
     send(user["email"], subject, text, "voice_recovery")
@@ -126,7 +134,9 @@ def confirm_recovery_code(
     why = _why_allowed(claims, voice_failures, user_id)
     if why is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PAUSED)
-    if check_code(codes, user_id, body.code) != CONFIRMED:
+    # Only in the session that asked, for the reason it asked: a code from
+    # Settings stays a Settings code even if the account is paused later.
+    if check_code(codes, user_id, body.code, bound=_binding(claims, why)) != CONFIRMED:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=CODE_NOT_ACCEPTED)
     # Start the new recording from nothing: no samples or passages left over
     # from before. Cleared before the grant, so if the grant fails, nothing

@@ -9,7 +9,9 @@ Two ways in, both through a 6-digit code sent to the account's own address:
   Settings at any time, e.g. after a new microphone. NIST SP 800-63B-4 asks
   for a fully signed-in session before a new authenticator is bound.
 The code proves the inbox; with it, that one session may record a new Voice
-ID for ENROLL_WINDOW_MINUTES (enrollment_window.py).
+ID for ENROLL_WINDOW_MINUTES (enrollment_window.py). It works only in the
+session that asked for it, and only for the reason it was asked (Settings or
+paused), both kept with the code (routers/recovery.py).
 
 The code only ever unlocks re-recording, never the account: the person still
 gets in by passing a voice check with the new Voice ID. Email isn't allowed
