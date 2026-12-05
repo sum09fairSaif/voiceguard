@@ -244,6 +244,79 @@ def test_the_script_warns_when_posthog_may_not_have_the_event(switch_store, monk
     assert "PostHog" in capsys.readouterr().err
 
 
+def test_the_script_warns_when_a_posthog_send_fails(switch_store, audit_events, monkeypatch, capsys):
+    # The queue empties, but the send itself failed: flush() alone would say
+    # all is well, so the script also checks what wasn't delivered.
+    import httpx
+
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "test-key")
+
+    def refuse(*args, **kwargs):
+        raise httpx.ConnectError("PostHog is down")
+
+    monkeypatch.setattr(audit._http, "post", refuse)
+
+    script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
+
+    err = capsys.readouterr().err
+    assert script.POSTHOG_FAILED in err
+    assert script.SAVE_FAILED not in err
+    assert len(events(audit_events, "switch_paused")) == 1
+
+
+def test_the_script_says_when_the_event_wasnt_saved(switch_store, monkeypatch, capsys):
+    class Unreachable:
+        def insert_one(self, document):
+            raise TimeoutError
+
+    monkeypatch.setattr(audit, "_collection", lambda: Unreachable())
+
+    script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
+
+    err = capsys.readouterr().err
+    assert script.SAVE_FAILED in err
+    # Nothing claims it's in the database, and the switch still flipped.
+    assert "still in the security events" not in err
+    assert switch_store.find_one({"_id": "signups"})["on"] is False
+
+
+def test_the_script_is_quiet_when_everything_is_recorded(switch_store, audit_events, capsys):
+    script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
+
+    err = capsys.readouterr().err
+    assert script.SAVE_FAILED not in err
+    assert script.POSTHOG_FAILED not in err
+
+
+def test_an_unchanged_switch_warns_about_nothing(switch_store, monkeypatch, capsys):
+    # Nothing changed, so nothing was recorded or sent, and nothing to warn about.
+    monkeypatch.setattr(audit, "flush", lambda seconds=3.0: False)
+
+    script.main(["signups", "on", "--by", "Gabriel", "--reason", "already on"], store=switch_store)
+
+    assert "Warning" not in capsys.readouterr().err
+
+
+def test_set_switch_says_whether_the_event_was_saved(switch_store, audit_events, monkeypatch):
+    assert switches.set_switch(switch_store, "signups", False, by="Gabriel", reason="flood") is True
+    assert switches.set_switch(switch_store, "signups", False, by="Gabriel", reason="still") is None
+
+    monkeypatch.setattr(audit, "_collection", lambda: None)
+    assert switches.set_switch(switch_store, "signups", True, by="Gabriel", reason="over") is False
+
+
+def test_a_failed_posthog_send_is_counted(monkeypatch):
+    import httpx
+
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "test-key")
+    monkeypatch.setattr(audit._http, "post", lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    before = audit.not_delivered()
+
+    audit._send_to_posthog("signup", None, None)
+
+    assert audit.not_delivered() == before + 1
+
+
 def test_the_script_records_the_change(switch_store, audit_events, capsys):
     script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
 

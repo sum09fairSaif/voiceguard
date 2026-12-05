@@ -102,6 +102,10 @@ _queue: queue.Queue = queue.Queue(maxsize=QUEUE_LIMIT)
 _worker: threading.Thread | None = None
 _worker_lock = threading.Lock()
 _dropped = 0
+# Every event that didn't reach PostHog: a failed send, or no room in the
+# queue. Only ever goes up; a script compares it before and after (#251).
+_not_delivered = 0
+_not_delivered_lock = threading.Lock()
 # One connection pool for every send, instead of a new connection each time.
 _http = httpx.Client(timeout=2.0)
 
@@ -140,7 +144,22 @@ def _send_to_posthog(event: str, user: str | None, reason: str | None) -> None:
             },
         ).raise_for_status()
     except Exception as exc:  # noqa: BLE001  any PostHog trouble is only logged
+        _count_not_delivered()
         logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)
+
+
+def _count_not_delivered() -> None:
+    global _not_delivered
+    with _not_delivered_lock:
+        _not_delivered += 1
+
+
+def not_delivered() -> int:
+    """How many events have failed to reach PostHog since the process
+    started. For a short-lived script: compare before and after, once
+    flush() has returned."""
+    with _not_delivered_lock:
+        return _not_delivered
 
 
 def _send_queued() -> None:
@@ -162,15 +181,17 @@ def _enqueue(event: str, user: str | None, reason: str | None) -> None:
         _queue.put_nowait((event, user, reason))
     except queue.Full:
         _dropped += 1
+        _count_not_delivered()
         # The first drop, then every 100th, so a flood doesn't flood the log too.
         if _dropped % 100 == 1:
             logger.warning("audit_not_recorded where=posthog_queue_full event=%s dropped=%d", event, _dropped)
 
 
 def flush(seconds: float = 3.0) -> bool:
-    """Wait up to `seconds` for queued PostHog events to be sent, for a
+    """Wait up to `seconds` for queued PostHog events to be tried, for a
     short-lived script that would otherwise exit before the background thread
-    sends them. True if the queue emptied in time."""
+    sends them. True if the queue emptied in time. An emptied queue doesn't
+    mean every send worked: check not_delivered() for that."""
     deadline = time.monotonic() + seconds
     while _queue.unfinished_tasks:
         if time.monotonic() >= deadline:
@@ -198,11 +219,13 @@ def recent_events(user_id: str, limit: int = ACTIVITY_LIMIT) -> list[dict]:
     return list(cursor)
 
 
-def track(event: str, user_id: str | None = None, reason: str | None = None) -> None:
-    """Record one security event. Never raises."""
+def track(event: str, user_id: str | None = None, reason: str | None = None) -> bool:
+    """Record one security event. Never raises. True if it was saved in our
+    own collection (routes ignore this; a script can say so when it wasn't).
+    PostHog is tried separately, in the background: see not_delivered()."""
     if event not in EVENTS:
         logger.error("audit_not_recorded where=unknown_event event=%s", event)
-        return
+        return False
     now = datetime.now(UTC)
     user = hashed(user_id)
     try:
@@ -216,10 +239,14 @@ def track(event: str, user_id: str | None = None, reason: str | None = None) -> 
                     "expires_at": now + timedelta(days=config.AUDIT_RETENTION_DAYS),
                 }
             )
+        saved = True
     except Exception as exc:  # noqa: BLE001  recording must never fail the request
         logger.warning("audit_not_recorded where=database event=%s reason=%s", event, type(exc).__name__)
+        saved = False
     if config.POSTHOG_API_KEY:
         try:
             _enqueue(event, user, reason)
         except Exception as exc:  # noqa: BLE001
+            _count_not_delivered()
             logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)
+    return saved
