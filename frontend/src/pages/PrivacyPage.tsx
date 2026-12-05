@@ -44,7 +44,9 @@ export function PrivacyPage() {
           <p>
             Sign-ins, lockouts and voice-check results, so we can spot and stop attacks. They hold a coded id instead of
             your account id, never your email or IP address, and are deleted from our database after 30 days. A copy
-            also goes to PostHog, under the same coded id, and is kept as long as the usage information below.
+            also goes to PostHog, under the same coded id, and is kept as long as the usage information below. To
+            limit repeated attempts, we count requests from each IP address, but keep only a code made from it with a
+            server secret, never the address itself, and each count is deleted when its time window ends.
           </p>
         </section>
 
