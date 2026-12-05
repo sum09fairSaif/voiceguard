@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getActivity, type ActivityEvent } from "../api/activity";
+import { getActivity, type ActivityEvent, type ActivityKind } from "../api/activity";
 import { isSignedIn } from "../api/session";
 import { apiError, networkError } from "../test/apiError";
 import { signInForTest } from "../test/session";
@@ -105,6 +105,20 @@ describe("Activity", () => {
     expect(label).toHaveClass(styles.look);
     expect(label.closest("[aria-hidden='true']")).toBeNull();
     expect(screen.getByText("Secure sign in").closest("li")).not.toHaveTextContent("Worth a look");
+  });
+
+  it("skips a kind of event it doesn't know yet, instead of breaking", async () => {
+    // The server can deploy before an open tab gets the newer app.
+    mockGetActivity.mockResolvedValue([
+      { kind: "something_added_later" as ActivityKind, at: minutesAgo(1) },
+      { kind: "login_succeeded", at: minutesAgo(2) },
+    ]);
+    renderActivity();
+
+    expect(await screen.findByText("Secure sign in")).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    const summary = screen.getByRole("region", { name: "The last 30 days" });
+    expect(summary).toHaveTextContent("01");
   });
 
   it("points out password reset requests and resets", async () => {

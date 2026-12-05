@@ -98,9 +98,17 @@ function byDay(events: ActivityEvent[], now: Date): { day: string; events: Activ
   return groups;
 }
 
+// Kinds this screen knows how to word. The server can be newer than an open
+// tab's copy of the app (Render and Vercel deploy separately), so a kind
+// added later is skipped instead of breaking the whole screen.
+function isKnown(event: ActivityEvent): boolean {
+  return Object.hasOwn(EVENTS, event.kind);
+}
+
 // The user's security timeline, from Figma 19:476.
 export function ActivityPage() {
-  const { data: events, error } = useSignedInData(getActivity);
+  const { data, error } = useSignedInData(getActivity);
+  const events = data?.filter(isKnown) ?? null;
   const now = new Date();
   const toLook = events?.filter((event) => EVENTS[event.kind].look).length ?? 0;
 

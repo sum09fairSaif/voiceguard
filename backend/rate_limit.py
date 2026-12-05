@@ -14,13 +14,21 @@ class RateLimited(Exception):
 
     `action` names the limit that was hit (e.g. "login", "verify-day") and
     `account` is the account's id when the limit counts by account, else None.
-    main.py records both as a `rate_limited` security event (#251)."""
+    `first_hit` is True only for the first request refused in this window.
+    main.py records the first hit as a `rate_limited` security event (#251)."""
 
-    def __init__(self, retry_after: int, action: str | None = None, account: str | None = None):
+    def __init__(
+        self,
+        retry_after: int,
+        action: str | None = None,
+        account: str | None = None,
+        first_hit: bool = False,
+    ):
         super().__init__(f"Rate limited, retry in {retry_after}s.")
         self.retry_after = retry_after
         self.action = action
         self.account = account
+        self.first_hit = first_hit
 
 
 def count_request(
@@ -57,6 +65,9 @@ def count_request(
             retry_after=max(1, math.ceil((window_end - now).total_seconds())),
             action=reason or action,
             account=account,
+            # The count goes up by exactly one per request, so only one
+            # request in a window sees limit + 1.
+            first_hit=counter["count"] == limit + 1,
         )
 
 

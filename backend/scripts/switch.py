@@ -82,7 +82,12 @@ def main(argv: list[str] | None = None, store: Collection | None = None) -> int:
     set_switch(store, args.switch, args.state == "on", by=args.by, reason=args.reason)
     # The change is a security event too; give PostHog a moment to take it
     # before the script exits (it's in our own collection either way).
-    audit.flush()
+    if not audit.flush():
+        print(
+            "Warning: PostHog didn't take the switch event in time, so the dashboard may not show it. "
+            "It is still in the security events in the database.",
+            file=sys.stderr,
+        )
     print(f"{args.switch} is now {args.state.upper()}. The API picks this up within {CACHE_SECONDS} seconds.")
     if strands_new_accounts(store):
         print(STRANDING_WARNING, file=sys.stderr)

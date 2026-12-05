@@ -88,7 +88,7 @@ def test_the_handler_records_what_the_limit_says(client, audit_events, new_accou
 
     @app.get("/test-only/limited")
     def limited():
-        raise RateLimited(retry_after=60, action="verify-day", account=user_id)
+        raise RateLimited(retry_after=60, action="verify-day", account=user_id, first_hit=True)
 
     try:
         assert client.get("/test-only/limited").status_code == 429
@@ -121,8 +121,57 @@ def test_a_client_limit_is_named_by_its_plain_action(rate_limits):
     assert (hit.value.action, hit.value.account) == ("enroll", None)
 
 
-def test_a_slow_record_doesnt_hold_up_the_429(client, monkeypatch):
-    # The database write keeps its short deadline; past it, the 429 still goes.
+def refused_login(client):
+    return client.post(
+        "/api/auth/login",
+        json={"email": "sam@example.com", "password": "wrong-password-123"},
+        headers={"CF-Connecting-IP": "203.0.113.1"},
+    )
+
+
+def test_a_flood_is_recorded_once_per_window(client, audit_events, monkeypatch):
+    # Recording every refused request would grow the database with the flood.
+    monkeypatch.setattr(config, "LOGIN_CLIENT_LIMIT", 1)
+    refused_login(client)
+
+    for _ in range(5):
+        assert refused_login(client).status_code == 429
+
+    (event,) = events(audit_events, "rate_limited")
+    assert event["reason"] == "login"
+
+
+def test_only_the_first_refused_request_is_a_first_hit(rate_limits):
+    hits = []
+    for _ in range(4):
+        try:
+            count_request(rate_limits, "verify", "u1", 1, 3600, account="u1")
+        except RateLimited as hit:
+            hits.append(hit.first_hit)
+
+    assert hits == [True, False, False]
+
+
+def test_the_429_records_under_the_short_write_deadline(client, monkeypatch):
+    # A stub can't be slowed by pymongo's deadline, so check the deadline is
+    # in force while the 429's event is written (pymongo.timeout(), as for
+    # every event: a slow database delays the answer by at most that).
+    from pymongo import _csot  # where pymongo.timeout() keeps the current deadline
+
+    seen = []
+
+    class Watching:
+        def insert_one(self, document):
+            seen.append(_csot.get_timeout())
+
+    monkeypatch.setattr(audit, "_collection", lambda: Watching())
+    monkeypatch.setattr(config, "LOGIN_CLIENT_LIMIT", 0)
+
+    assert refused_login(client).status_code == 429
+    assert seen and 0 < seen[0] <= audit.WRITE_SECONDS
+
+
+def test_a_failed_record_still_answers_429(client, monkeypatch):
     class Unreachable:
         def insert_one(self, document):
             raise TimeoutError
@@ -130,16 +179,10 @@ def test_a_slow_record_doesnt_hold_up_the_429(client, monkeypatch):
     monkeypatch.setattr(audit, "_collection", lambda: Unreachable())
     monkeypatch.setattr(config, "LOGIN_CLIENT_LIMIT", 0)
 
-    started = time.monotonic()
-    response = client.post(
-        "/api/auth/login",
-        json={"email": "sam@example.com", "password": "wrong-password-123"},
-        headers={"CF-Connecting-IP": "203.0.113.1"},
-    )
+    response = refused_login(client)
 
     assert response.status_code == 429
     assert "Retry-After" in response.headers
-    assert time.monotonic() - started < audit.WRITE_SECONDS + 1
 
 
 # --- switch_paused / switch_resumed -----------------------------------------------
@@ -193,6 +236,14 @@ def test_a_failed_record_still_flips_the_switch(switch_store, monkeypatch, caplo
     assert "audit_not_recorded" in caplog.text
 
 
+def test_the_script_warns_when_posthog_may_not_have_the_event(switch_store, monkeypatch, capsys):
+    monkeypatch.setattr(audit, "flush", lambda seconds=3.0: False)
+
+    script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
+
+    assert "PostHog" in capsys.readouterr().err
+
+
 def test_the_script_records_the_change(switch_store, audit_events, capsys):
     script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
 
@@ -225,8 +276,15 @@ def test_an_owner_sees_their_voice_id_recovery(name, audit_events):
 
 
 @pytest.mark.parametrize("name", ["rate_limited", "switch_paused", "switch_resumed"])
-def test_the_new_team_events_are_not_shown_to_users(name):
+def test_the_new_team_events_are_not_shown_to_users(name, audit_events):
+    # Recorded under the account, and still left out of what the user sees.
+    track(name, "64b000000000000000000001", reason="login")
+    track("login_succeeded", "64b000000000000000000001")
+
+    shown = recent_events("64b000000000000000000001")
+
     assert name not in SHOWN_TO_USER
+    assert [e["event"] for e in shown] == ["login_succeeded"]
 
 
 def test_the_activity_route_returns_the_recovery_events(client, audit_events, new_account):
