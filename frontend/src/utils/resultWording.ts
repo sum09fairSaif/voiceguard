@@ -49,6 +49,12 @@ function checkRows(result: VerifyResult): CheckRow[] {
   ];
 }
 
+// A rejection with the details hidden (the live setting), whichever check failed.
+// Only advice that fits every check: "straight into your device" is the
+// liveness line's, so it stays out of here.
+export const NOT_VERIFIED =
+  "We couldn’t verify you this time. Background noise can get in the way, so find a quiet spot, away from TVs, music or other people talking, and try again.";
+
 function rejectedSubtitle(result: VerifyResult): string {
   // Details hidden: the general line below, whichever check failed.
   if (result.content && !result.content.passed) {
@@ -58,9 +64,13 @@ function rejectedSubtitle(result: VerifyResult): string {
     return "Your voice didn’t match this account. Please try again in your natural voice.";
   }
   if (result.liveness === "failed") {
-    return "We couldn’t confirm a live speaker. Please try again, speaking directly into your device.";
+    // Background noise lowers the liveness score of real, live voices (#244).
+    return "We couldn’t confirm a live speaker. Background noise can cause this: move somewhere quieter, away from TVs, music or other people talking, and try again speaking straight into your device.";
   }
-  return "We couldn’t verify you this time. Please try again.";
+  // Details hidden (the live setting): the same advice for every rejection.
+  // Noise can upset any of the checks, so it says nothing about which one
+  // failed, and someone failing only on noise still learns what to change.
+  return NOT_VERIFIED;
 }
 
 // How many more rejections before voice checks pause (#141). The length of
@@ -98,7 +108,7 @@ export function describeResult(result: VerifyResult): ResultView {
           eyebrow: "Not verified",
           title: "Voice checks are paused.",
           subtitle:
-            "That didn’t match, and it was the last attempt for now. To keep your account safe, voice checks are paused for a while. Please come back and try again later, or record a new Voice ID.",
+            "That didn’t match, and it was the last attempt for now. To keep your account safe, voice checks are paused for a while. Please come back and try again later, somewhere quiet, as background noise can get in the way, or record a new Voice ID.",
           checks,
           action: "done",
           actionLabel: "Done",
