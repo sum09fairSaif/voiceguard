@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { VerifyResult } from "../api/verify";
-import { describeResult } from "./resultWording";
+import { describeResult, NOT_VERIFIED } from "./resultWording";
 
 function result(overrides: Partial<VerifyResult> = {}): VerifyResult {
   return {
@@ -53,6 +53,15 @@ describe("describeResult", () => {
 
     expect(view.subtitle).toMatch(/live speaker/);
     expect(view.checks[2]).toEqual({ label: "Live speaker", state: "failed", detail: "Not confirmed" });
+  });
+
+  it("tells someone who failed only the liveness check that noise can cause it (#244)", () => {
+    const view = describeResult(result({ decision: "rejected", identity: "passed", liveness: "failed" }));
+
+    expect(view.subtitle).toMatch(/Background noise can cause this/);
+    expect(view.subtitle).toMatch(/somewhere quieter/);
+    // No scores or thresholds, nothing to tune a recording against.
+    expect(view.subtitle).not.toMatch(/\d/);
   });
 
   it.each([
@@ -132,8 +141,19 @@ describe("describeResult", () => {
       const view = hidden({ decision: "rejected", attempts_left: 2 });
 
       expect(view).toMatchObject({ tone: "failure", title: "That didn’t match.", action: "retry", checks: [] });
-      expect(view.subtitle).toBe("We couldn’t verify you this time. Please try again.");
+      expect(view.subtitle).toBe(NOT_VERIFIED);
       expect(view.note).toBe("2 attempts left.");
+    });
+
+    it("gives noise advice to every rejection, without naming a check (#244)", () => {
+      // The same line whichever check failed: the screen can't tell, and
+      // must not say.
+      const view = hidden({ decision: "rejected", attempts_left: 2 });
+
+      expect(view.subtitle).toMatch(/Background noise can get in the way/);
+      expect(view.subtitle).toMatch(/quiet spot/);
+      expect(view.subtitle).not.toMatch(NAMES_A_CHECK);
+      expect(view.subtitle).not.toMatch(/\d/);
     });
 
     it("still says when the last attempt paused voice checks", () => {

@@ -49,6 +49,10 @@ function checkRows(result: VerifyResult): CheckRow[] {
   ];
 }
 
+// A rejection with the details hidden (the live setting), whichever check failed.
+export const NOT_VERIFIED =
+  "We couldn’t verify you this time. Background noise can get in the way, so find a quiet spot, away from TVs, music or other people talking, and try again speaking straight into your device.";
+
 function rejectedSubtitle(result: VerifyResult): string {
   // Details hidden: the general line below, whichever check failed.
   if (result.content && !result.content.passed) {
@@ -58,9 +62,13 @@ function rejectedSubtitle(result: VerifyResult): string {
     return "Your voice didn’t match this account. Please try again in your natural voice.";
   }
   if (result.liveness === "failed") {
-    return "We couldn’t confirm a live speaker. Please try again, speaking directly into your device.";
+    // Background noise lowers the liveness score of real, live voices (#244).
+    return "We couldn’t confirm a live speaker. Background noise can cause this: move somewhere quieter, away from TVs, music or other people talking, and try again speaking straight into your device.";
   }
-  return "We couldn’t verify you this time. Please try again.";
+  // Details hidden (the live setting): the same advice for every rejection.
+  // Noise can upset any of the checks, so it says nothing about which one
+  // failed, and someone failing only on noise still learns what to change.
+  return NOT_VERIFIED;
 }
 
 // How many more rejections before voice checks pause (#141). The length of
