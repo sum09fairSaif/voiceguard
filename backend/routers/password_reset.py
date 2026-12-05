@@ -1,7 +1,6 @@
 """Forgot password: ask for a reset link, then set a new password with it
 (#109). See password_reset.py for how the links work."""
 
-import hashlib
 import logging
 
 from bson import ObjectId
@@ -19,6 +18,7 @@ from db import (
     get_users_collection,
 )
 from email_sender import EmailSender, EmailUnavailable, get_email_sender
+from keyed_hash import address_key
 from login_lockout import clear_failures, login_subjects
 from password_policy import password_problem
 from password_reset import find_token, issue_token, reset_email, use_token
@@ -56,8 +56,9 @@ def request_reset(
     count_request(
         rate_limits,
         "password_reset_email",
-        # Hashed, like the sign-in lockout: the counters never keep addresses.
-        hashlib.sha256(email.encode("utf-8")).hexdigest(),
+        # A keyed hash, like the sign-in lockout: the counters never keep
+        # addresses, or anything that leads back to one (#270).
+        address_key(email),
         config.PASSWORD_RESET_EMAIL_LIMIT,
         config.RATE_LIMIT_WINDOW_SECONDS,
     )

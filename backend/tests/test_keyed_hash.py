@@ -1,0 +1,105 @@
+"""Email addresses in limits and lockouts are keyed hashes (#270)."""
+
+import hashlib
+
+import pytest
+
+import audit
+import config
+import keyed_hash
+from keyed_hash import EMAIL_ADDRESS, LOCKOUT, address_key
+from keyed_hash import keyed_hash as kh
+from login_lockout import _key, login_subjects
+
+EMAIL = "sam@example.com"
+
+
+def plain(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# --- The helper --------------------------------------------------------------------
+
+
+def test_the_same_value_gives_the_same_key():
+    assert kh(LOCKOUT, EMAIL) == kh(LOCKOUT, EMAIL)
+    assert kh(LOCKOUT, EMAIL) != kh(LOCKOUT, "alex@example.com")
+
+
+def test_the_key_isnt_the_plain_hash_anyone_could_compute():
+    assert kh(EMAIL_ADDRESS, EMAIL) != plain(EMAIL)
+    assert EMAIL not in kh(EMAIL_ADDRESS, EMAIL)
+    assert len(kh(EMAIL_ADDRESS, EMAIL)) == 64
+
+
+def test_the_key_changes_with_the_server_secret(monkeypatch):
+    monkeypatch.setattr(config, "JWT_SECRET", "secret-one")
+    first = kh(EMAIL_ADDRESS, EMAIL)
+
+    monkeypatch.setattr(config, "JWT_SECRET", "secret-two")
+
+    assert kh(EMAIL_ADDRESS, EMAIL) != first
+
+
+def test_each_purpose_has_its_own_label():
+    # Hashes made for one purpose can't be matched against another's.
+    assert kh(LOCKOUT, EMAIL) != kh(EMAIL_ADDRESS, EMAIL)
+    assert kh(EMAIL_ADDRESS, EMAIL)[:16] != audit.hashed(EMAIL)
+    assert len({LOCKOUT, EMAIL_ADDRESS}) == 2
+
+
+def test_address_keys_ignore_case():
+    assert address_key("Sam@Example.com") == address_key(EMAIL)
+
+
+# --- Where it's used ---------------------------------------------------------------
+
+
+def test_lockout_records_are_keyed():
+    this_client, everyone = login_subjects("abc", EMAIL)
+
+    assert _key(everyone) == kh(LOCKOUT, everyone)
+    assert _key(everyone) != plain(everyone)
+    assert _key(this_client) != plain(this_client)
+
+
+def test_a_wrong_password_stores_no_plain_hash_of_the_address(client, login_failures):
+    client.post("/api/auth/login", json={"email": EMAIL, "password": "wrong-horse-battery"})
+
+    stored = [record["_id"] for record in login_failures.find()]
+    assert stored
+    for key in stored:
+        assert key != plain(f"account:{EMAIL}")
+        assert EMAIL not in key
+
+
+def test_the_lockout_still_locks_and_a_right_password_still_clears_it(client, users, monkeypatch):
+    from security import hash_password
+
+    monkeypatch.setattr(config, "LOGIN_MAX_FAILURES", 2)
+    users.insert_one({"full_name": "Sam Doe", "email": EMAIL, "password_hash": hash_password("correct-horse-battery")})
+
+    assert client.post("/api/auth/login", json={"email": EMAIL, "password": "wrong-1"}).status_code == 401
+    assert client.post("/api/auth/login", json={"email": EMAIL, "password": "wrong-2"}).status_code == 423
+    assert client.post("/api/auth/login", json={"email": EMAIL, "password": "correct-horse-battery"}).status_code == 423
+
+
+def test_the_reset_counter_is_keyed_and_still_limits(client, rate_limits, monkeypatch):
+    monkeypatch.setattr(config, "PASSWORD_RESET_EMAIL_LIMIT", 1)
+    from email_sender import get_email_sender
+    from main import app
+
+    app.dependency_overrides[get_email_sender] = lambda: lambda *args, **kwargs: None
+
+    assert client.post("/api/auth/password-reset", json={"email": EMAIL}).status_code == 202
+    assert client.post("/api/auth/password-reset", json={"email": EMAIL}).status_code == 429
+
+    ids = [record["_id"] for record in rate_limits.find()]
+    assert any(address_key(EMAIL) in i for i in ids)
+    assert not any(plain(EMAIL) in i or EMAIL in i for i in ids)
+
+
+@pytest.mark.parametrize("name", ["LOCKOUT", "EMAIL_ADDRESS"])
+def test_labels_differ_from_the_older_ones(name):
+    # audit.py and client_address.py derive their keys under other labels.
+    assert getattr(keyed_hash, name) not in (b"voiceguard-audit-user-id", b"voiceguard-client-address")
