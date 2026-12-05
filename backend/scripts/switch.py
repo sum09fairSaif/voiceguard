@@ -55,8 +55,8 @@ STRANDING_WARNING = (
 
 
 SAVE_FAILED = (
-    "Warning: the switch changed, but the change couldn't be saved in the security events "
-    "(the database didn't take it in time). The switch itself still keeps who and why."
+    "Warning: the switch changed, but the change couldn't be saved in the security events. "
+    "The switch itself still keeps who and why."
 )
 POSTHOG_FAILED = "Warning: PostHog didn't get the switch event, so the dashboard may not show it."
 

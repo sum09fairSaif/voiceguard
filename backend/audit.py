@@ -229,6 +229,9 @@ def track(event: str, user_id: str | None = None, reason: str | None = None) -> 
     now = datetime.now(UTC)
     user = hashed(user_id)
     try:
+        # The collection is fetched inside the deadline too: the first time,
+        # that connects and makes its indexes, which would otherwise wait the
+        # client's full server-selection time with the database down.
         with pymongo.timeout(WRITE_SECONDS):
             _collection().insert_one(
                 {

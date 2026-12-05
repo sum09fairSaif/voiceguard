@@ -171,6 +171,29 @@ def test_the_429_records_under_the_short_write_deadline(client, monkeypatch):
     assert seen and 0 < seen[0] <= audit.WRITE_SECONDS
 
 
+def test_the_collection_itself_is_fetched_under_the_deadline(client, monkeypatch):
+    # On a fresh worker, fetching the collection connects and makes its
+    # indexes: that must be inside the short deadline too, or a 429 could
+    # wait the client's full server-selection time with the database down.
+    from pymongo import _csot
+
+    seen = []
+
+    class Collection:
+        def insert_one(self, document):
+            pass
+
+    def fetch():
+        seen.append(_csot.get_timeout())
+        return Collection()
+
+    monkeypatch.setattr(audit, "_collection", fetch)
+    monkeypatch.setattr(config, "LOGIN_CLIENT_LIMIT", 0)
+
+    assert refused_login(client).status_code == 429
+    assert seen and 0 < seen[0] <= audit.WRITE_SECONDS
+
+
 def test_a_failed_record_still_answers_429(client, monkeypatch):
     class Unreachable:
         def insert_one(self, document):
