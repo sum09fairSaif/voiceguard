@@ -2,7 +2,6 @@
 client + email and by email alone (routers/auth.py), and rejected voice
 checks, by user id (voice_attempts.py). Each kind uses its own collection."""
 
-import hashlib
 import math
 from datetime import UTC, datetime, timedelta
 
@@ -10,11 +9,15 @@ from pymongo import ReturnDocument
 from pymongo.collection import Collection
 from pymongo.errors import DuplicateKeyError
 
+from keyed_hash import LOCKOUT, keyed_hash
+
 
 def _key(subject: str) -> str:
-    # Stored as a hash, so the collection never keeps the addresses people
-    # mistype or try out, only a count against each.
-    return hashlib.sha256(subject.lower().encode("utf-8")).hexdigest()
+    # Stored as a keyed hash, so the collection never keeps the addresses
+    # people mistype or try out, only a count against each, and a copy of it
+    # can't be matched against a list of addresses without the server's
+    # secret (#270).
+    return keyed_hash(LOCKOUT, subject.lower())
 
 
 def _utc(moment: datetime) -> datetime:
@@ -71,7 +74,9 @@ def record_failure(
             record = login_failures.find_one_and_update(
                 {"_id": key, "window_ends": {"$lte": now}},
                 {
-                    "$set": {"failures": 1, "window_ends": window_end, "expires_at": window_end},
+                    # "keyed" marks a row made under a keyed hash, so the
+                    # one-off clean-up after #270 leaves it alone.
+                    "$set": {"failures": 1, "window_ends": window_end, "expires_at": window_end, "keyed": True},
                     "$unset": {"locked_until": ""},
                 },
                 upsert=True,

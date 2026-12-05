@@ -140,6 +140,25 @@ an address at the hosting edge needs the hosting account owner.
 **Something else is wrong and you're not sure.** Pausing is safe and reversible:
 pause the part that's misbehaving, then tell the team.
 
+## One-off steps after a deploy
+
+**After the release with #270 (keyed email hashes).** Once it's live on
+Render, from `backend/` with the venv active and the team's `.env`:
+
+    python scripts/clear_address_counters.py          # counts only
+    python scripts/clear_address_counters.py --yes    # deletes
+
+It deletes the sign-in lockout records and per-address email-code and
+reset-request counters left from before #270, which were kept under a plain
+hash of the email address. Deleting them now, instead of waiting up to an hour
+for them to expire, means no copy of the database can match them against a
+list of addresses. It costs nothing more than the deploy: those old rows
+stopped counting when the keys changed.
+
+It keeps every lockout and counter made since the deploy (they're marked
+`keyed: true`), so there's no need to pause anything first: an active lockout
+or count is never reset, whenever it runs. Running it again is harmless.
+
 ## Who to tell
 
 Post in the team channel straight away: what you saw, what you switched, and the

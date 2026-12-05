@@ -1,7 +1,6 @@
 """Forgot password: ask for a reset link, then set a new password with it
 (#109). See password_reset.py for how the links work."""
 
-import hashlib
 import logging
 
 from bson import ObjectId
@@ -19,6 +18,7 @@ from db import (
     get_users_collection,
 )
 from email_sender import EmailSender, EmailUnavailable, get_email_sender
+from keyed_hash import RESET_REQUEST, address_key
 from login_lockout import clear_failures, login_subjects
 from password_policy import password_problem
 from password_reset import find_token, issue_token, reset_email, use_token
@@ -49,6 +49,12 @@ def request_reset(
     same either way, and the email is sent after the answer, so how long the
     answer takes doesn't give it away either."""
     email = body.email.lower()
+    # A keyed hash, like the sign-in lockout: the counters never keep
+    # addresses, or anything that leads back to one (#270). Made before
+    # anything is counted: without JWT_SECRET it raises (503), and counting
+    # first would use up everyone's shared allowance on requests that can't
+    # succeed, blocking resets for the rest of the window once it's fixed.
+    address = address_key(RESET_REQUEST, email)
     # Both limits count every request, account or not.
     count_request(
         rate_limits, "password_reset", "all", config.PASSWORD_RESET_RATE_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS
@@ -56,8 +62,7 @@ def request_reset(
     count_request(
         rate_limits,
         "password_reset_email",
-        # Hashed, like the sign-in lockout: the counters never keep addresses.
-        hashlib.sha256(email.encode("utf-8")).hexdigest(),
+        address,
         config.PASSWORD_RESET_EMAIL_LIMIT,
         config.RATE_LIMIT_WINDOW_SECONDS,
     )
