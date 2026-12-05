@@ -19,7 +19,7 @@ import config
 # to its reset requests.
 LOCKOUT = b"voiceguard-lockout"
 EMAIL_CODE = b"voiceguard-email-code-address"
-PASSWORD_RESET = b"voiceguard-password-reset-address"
+RESET_REQUEST = b"voiceguard-reset-request-address"
 
 
 def keyed_hash(label: bytes, value: str) -> str:
@@ -35,6 +35,6 @@ def keyed_hash(label: bytes, value: str) -> str:
 
 def address_key(label: bytes, email: str) -> str:
     """What a per-address counter is kept under: never the address itself.
-    `label` names the action (EMAIL_CODE, PASSWORD_RESET). Not
+    `label` names the action (EMAIL_CODE, RESET_REQUEST). Not
     case-sensitive, like the accounts' own addresses."""
     return keyed_hash(label, email.lower())

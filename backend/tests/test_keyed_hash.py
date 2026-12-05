@@ -8,7 +8,7 @@ import pytest
 import audit
 import config
 import keyed_hash
-from keyed_hash import EMAIL_CODE, LOCKOUT, PASSWORD_RESET, address_key
+from keyed_hash import EMAIL_CODE, LOCKOUT, RESET_REQUEST, address_key
 from keyed_hash import keyed_hash as kh
 from login_lockout import _key, login_subjects
 
@@ -46,12 +46,12 @@ def test_each_purpose_has_its_own_label():
     # Hashes made for one purpose can't be matched against another's.
     assert kh(LOCKOUT, EMAIL) != kh(EMAIL_CODE, EMAIL)
     assert kh(EMAIL_CODE, EMAIL)[:16] != audit.hashed(EMAIL)
-    assert len({LOCKOUT, EMAIL_CODE, PASSWORD_RESET}) == 3
+    assert len({LOCKOUT, EMAIL_CODE, RESET_REQUEST}) == 3
 
 
 def test_each_email_action_has_its_own_key():
     # An address's email-code requests can't be linked to its reset requests.
-    assert address_key(EMAIL_CODE, EMAIL) != address_key(PASSWORD_RESET, EMAIL)
+    assert address_key(EMAIL_CODE, EMAIL) != address_key(RESET_REQUEST, EMAIL)
 
 
 def test_an_empty_secret_is_refused(monkeypatch):
@@ -142,11 +142,11 @@ def test_the_reset_counter_is_keyed_and_still_limits(client, rate_limits, monkey
     assert client.post("/api/auth/password-reset", json={"email": EMAIL}).status_code == 429
 
     ids = [record["_id"] for record in rate_limits.find()]
-    assert any(address_key(PASSWORD_RESET, EMAIL) in i for i in ids)
+    assert any(address_key(RESET_REQUEST, EMAIL) in i for i in ids)
     assert not any(plain(EMAIL) in i or EMAIL in i for i in ids)
 
 
-@pytest.mark.parametrize("name", ["LOCKOUT", "EMAIL_CODE", "PASSWORD_RESET"])
+@pytest.mark.parametrize("name", ["LOCKOUT", "EMAIL_CODE", "RESET_REQUEST"])
 def test_labels_differ_from_the_older_ones(name):
     # audit.py and client_address.py derive their keys under other labels.
     assert getattr(keyed_hash, name) not in (b"voiceguard-audit-user-id", b"voiceguard-client-address")
