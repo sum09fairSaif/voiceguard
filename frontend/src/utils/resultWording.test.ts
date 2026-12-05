@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { VerifyResult } from "../api/verify";
 import { describeResult, NOT_VERIFIED } from "./resultWording";
 
+// Anything a recording could be tuned against: numbers, scores, thresholds.
+const TUNING = /\d|score|threshold/i;
+
 function result(overrides: Partial<VerifyResult> = {}): VerifyResult {
   return {
     decision: "incomplete",
@@ -61,7 +64,7 @@ describe("describeResult", () => {
     expect(view.subtitle).toMatch(/Background noise can cause this/);
     expect(view.subtitle).toMatch(/somewhere quieter/);
     // No scores or thresholds, nothing to tune a recording against.
-    expect(view.subtitle).not.toMatch(/\d/);
+    expect(view.subtitle).not.toMatch(TUNING);
   });
 
   it.each([
@@ -125,7 +128,8 @@ describe("describeResult", () => {
   describe("with the check details hidden by the server (#112)", () => {
     const HIDDEN = { content: null, identity: null, liveness: null } as const;
     // Words that would say which check decided it.
-    const NAMES_A_CHECK = /words|phrase|voice didn|voice match|live speaker|live-speaker|speaking directly/i;
+    const NAMES_A_CHECK =
+      /words|phrase|voice didn|voice match|live speaker|live-speaker|speaking directly|straight into|into your device/i;
 
     function hidden(overrides: Partial<VerifyResult> = {}) {
       return describeResult(result({ ...HIDDEN, ...overrides }));
@@ -153,13 +157,17 @@ describe("describeResult", () => {
       expect(view.subtitle).toMatch(/Background noise can get in the way/);
       expect(view.subtitle).toMatch(/quiet spot/);
       expect(view.subtitle).not.toMatch(NAMES_A_CHECK);
-      expect(view.subtitle).not.toMatch(/\d/);
+      expect(view.subtitle).not.toMatch(TUNING);
     });
 
     it("still says when the last attempt paused voice checks", () => {
       const view = hidden({ decision: "rejected", attempts_left: 0, fallback_required: true });
 
       expect(view).toMatchObject({ title: "Voice checks are paused.", action: "done", checks: [] });
+      // The noise advice too (#244), still naming no check.
+      expect(view.subtitle).toMatch(/background noise/i);
+      expect(view.subtitle).not.toMatch(NAMES_A_CHECK);
+      expect(view.subtitle).not.toMatch(TUNING);
     });
 
     it("tells an account without Voice ID to set it up", () => {

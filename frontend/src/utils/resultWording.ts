@@ -50,8 +50,10 @@ function checkRows(result: VerifyResult): CheckRow[] {
 }
 
 // A rejection with the details hidden (the live setting), whichever check failed.
+// Only advice that fits every check: "straight into your device" is the
+// liveness line's, so it stays out of here.
 export const NOT_VERIFIED =
-  "We couldn’t verify you this time. Background noise can get in the way, so find a quiet spot, away from TVs, music or other people talking, and try again speaking straight into your device.";
+  "We couldn’t verify you this time. Background noise can get in the way, so find a quiet spot, away from TVs, music or other people talking, and try again.";
 
 function rejectedSubtitle(result: VerifyResult): string {
   // Details hidden: the general line below, whichever check failed.
@@ -106,7 +108,7 @@ export function describeResult(result: VerifyResult): ResultView {
           eyebrow: "Not verified",
           title: "Voice checks are paused.",
           subtitle:
-            "That didn’t match, and it was the last attempt for now. To keep your account safe, voice checks are paused for a while. Please come back and try again later, or record a new Voice ID.",
+            "That didn’t match, and it was the last attempt for now. To keep your account safe, voice checks are paused for a while. Please come back and try again later, somewhere quiet, as background noise can get in the way, or record a new Voice ID.",
           checks,
           action: "done",
           actionLabel: "Done",
