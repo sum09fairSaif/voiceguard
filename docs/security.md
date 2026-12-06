@@ -100,7 +100,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 | AC-7 Unsuccessful logon attempts | Repeated wrong passwords lock that client out of the account; a higher per-account ceiling stops guessing spread over many addresses. Repeated rejected voice checks pause voice checks for the account; a completed Voice ID replacement ends that pause early | `routers/auth.py`, `login_lockout.py`, `voice_attempts.py`, `routers/enroll.py` | `test_login.py`, `test_login_lockout.py`, `test_verify.py`, `test_recovery.py`, `test_enroll.py` | Live |
 | AC-9 Previous logon notification | After a full sign-in, the account screen shows when the account last signed in, so a sign-in the user doesn't recognise can be spotted | `routers/account.py` (`GET /api/me`), `pages/AccountPage.tsx` | `test_account.py`, `AccountPage.test.tsx` | Live |
 | AC-9(1) Unsuccessful logons | An Activity screen lists the account's own security events from the last 30 days (what happened and when, never why), including wrong passwords typed for it by anyone, and lockouts | `audit.py`, `GET /api/activity`, `pages/ActivityPage.tsx` | `test_activity.py`, `ActivityPage.test.tsx` | Partly: the control asks for a notice at sign-in; the Activity screen lists the attempts but only when the user opens it. Voice ID recovery and replacement don't appear there yet (#251) |
-| AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had, and so does replacing the Voice ID | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py`, `routers/enroll.py` | `test_sessions.py`, `test_password_reset.py`, `test_enroll.py` | Partly: a sign-in that starts while a new Voice ID is being saved can still be checked against the old voice, and a rejection that lands just after the replacement can pause voice checks again (next release: #249; in review: #260, if the second sign-out fails; for #236) |
+| AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had, and so does replacing the Voice ID, once before the new one is saved and again after it. A voice check that overlaps a reset or a replacement counts for nothing: it gives no token, and a rejection doesn't pause voice checks | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py`, `routers/enroll.py`, `routers/verify.py` | `test_sessions.py`, `test_password_reset.py`, `test_enroll.py`, `test_verify.py` | Live |
 
 ## Audit and Accountability (AU)
 
@@ -173,12 +173,6 @@ Recordings are never stored; voiceprints are stored encrypted.
 | SI-11 Error handling | Errors return plain messages without internals; the server's text is never shown as-is in the app | `main.py`, `frontend/src/api/errors.ts` | `test_*` (error cases), `errors.test.ts` | Live |
 
 ## Not yet built
-
-Next release: a voice check whose session ended while it ran (after a Voice ID
-replacement or a password reset) gives no token and doesn't count, and every
-session ends again once the new Voice ID is saved (#249, for #236). In review:
-a voice check against a replaced voiceprint counts for nothing, even if that
-second sign-out fails (#260, for #236).
 
 Not tested yet: the replay check in the deployed app with each team member
 (#231), and AI voice clones.
