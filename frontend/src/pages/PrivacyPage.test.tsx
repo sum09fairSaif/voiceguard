@@ -26,6 +26,14 @@ describe("Privacy note", () => {
     expect(screen.getByText(/deleted from our database after 30 days/)).toHaveTextContent(/copy also goes to PostHog/);
   });
 
+  it("says IP addresses are counted only as a code made with a server secret (#254)", () => {
+    renderPage();
+
+    expect(screen.getByText(/deleted from our database after 30 days/)).toHaveTextContent(
+      /keep only a code made from it with a server secret, never the address itself/,
+    );
+  });
+
   it("says how deleting an account works and what is kept, and gives no address that might not be read", () => {
     renderPage();
 

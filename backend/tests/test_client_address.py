@@ -111,6 +111,47 @@ def test_key_is_a_hash_not_the_address(monkeypatch):
     assert key != client_key(request({"CF-Connecting-IP": "203.0.113.8"}))
 
 
+def test_key_is_not_a_plain_hash_anyone_could_compute(monkeypatch):
+    # A plain SHA-256 of every IPv4 address takes minutes to compute (#254).
+    import hashlib
+
+    use(monkeypatch, "cf-connecting-ip")
+
+    key = client_key(request({"CF-Connecting-IP": "203.0.113.7"}))
+
+    assert key != hashlib.sha256(b"203.0.113.7").hexdigest()[:32]
+    assert len(key) == 32
+
+
+def test_key_changes_with_the_server_secret(monkeypatch):
+    use(monkeypatch, "cf-connecting-ip")
+    monkeypatch.setattr(config, "JWT_SECRET", "secret-one")
+    first = client_key(request({"CF-Connecting-IP": "203.0.113.7"}))
+
+    monkeypatch.setattr(config, "JWT_SECRET", "secret-two")
+
+    assert client_key(request({"CF-Connecting-IP": "203.0.113.7"})) != first
+
+
+def test_key_cant_be_compared_with_the_audit_stand_ins(monkeypatch):
+    # Same secret, same text: still different, because of the separate label.
+    import audit
+
+    use(monkeypatch, "cf-connecting-ip")
+
+    assert client_key(request({"CF-Connecting-IP": "203.0.113.7"})) != audit.hashed("203.0.113.7")[:32]
+    assert module._key() != audit._hash_key()
+
+
+def test_ipv6_addresses_are_keyed_too(monkeypatch):
+    use(monkeypatch, "cf-connecting-ip")
+
+    key = client_key(request({"CF-Connecting-IP": "2001:db8::1"}))
+
+    assert key and "2001" not in key
+    assert key == client_key(request({"CF-Connecting-IP": "2001:db8::1"}))
+
+
 @pytest.mark.parametrize("value", ["x-forwarded-for", "true-client-ip", "", "cf"])
 def test_setting_rejects_unknown_sources(value):
     with pytest.raises(RuntimeError, match="CLIENT_IP_SOURCE"):
