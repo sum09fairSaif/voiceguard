@@ -1,6 +1,6 @@
 import { isAxiosError } from "axios";
 import { useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { isWellFormedCode, normalizeCode } from "../api/emailVerification";
 import { describeApiError } from "../api/errors";
 import { confirmRecoveryCode, requestRecoveryCode } from "../api/recovery";
@@ -17,7 +17,12 @@ import styles from "./ConfirmEmailPage.module.css";
 
 // What the Voice ID screens read to know a new recording replaces the old one.
 // recoveryEnded: back here because the time to record ran out.
-export type RecoveringState = { recovering?: boolean; recoveryEnded?: boolean };
+// fromSettings: started from Settings, not after paused voice checks.
+export type RecoveringState = { recovering?: boolean; recoveryEnded?: boolean; fromSettings?: boolean };
+
+// Where Settings starts a replacement (#252). In the address, not the page's
+// state, so a reload keeps the Settings wording.
+export const REPLACE_VOICE_ID = "/recover?from=settings";
 
 const BADGE = { src: badgeLock, width: 15.7, height: 19.7 };
 
@@ -33,12 +38,15 @@ export const RECOVERY_ENDED =
 
 // No Figma frame of its own: built from the confirm-email screen's parts.
 //
-// Offered once voice checks are paused after failed tries (#20). The code
-// proves the inbox; with the password this session already has, it lets the
-// person record a new Voice ID. It never opens the account: afterwards they
-// sign in again and pass a voice check with the new voice.
+// Two ways here. Once voice checks are paused after failed tries (#20): the
+// code proves the inbox, and with the password this session already has, it
+// lets the person record a new Voice ID. Or from Settings (#252), by choice,
+// in a session that passed a voice check. Either way it never opens the
+// account: afterwards they sign in again and pass a voice check with the new
+// voice.
 export function RecoverPage() {
   const navigate = useNavigate();
+  const fromSettings = useSearchParams()[0].get("from") === "settings";
   const ended = (useLocation().state as RecoveringState | null)?.recoveryEnded === true;
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState("");
@@ -52,6 +60,12 @@ export function RecoverPage() {
     if (isAxiosError(error) && error.response?.status === 401) {
       endSession();
       navigate("/signin", { replace: true });
+      return;
+    }
+    if (fromSettings && isAxiosError(error) && error.response?.status === 409) {
+      // From Settings, the server needs a session that passed a voice check
+      // (a password alone isn't enough): do that first.
+      navigate("/verify", { replace: true });
       return;
     }
     setFormError(describeApiError(error, { 403: NOT_CONFIRMED, 409: NOT_PAUSED, ...overrides }));
@@ -88,7 +102,7 @@ export function RecoverPage() {
     try {
       await confirmRecoveryCode(cleaned);
       if (!shown.current) return;
-      const state: RecoveringState = { recovering: true };
+      const state: RecoveringState = { recovering: true, fromSettings };
       navigate("/enroll", { replace: true, state });
     } catch (error) {
       if (!shown.current) return;
@@ -108,7 +122,9 @@ export function RecoverPage() {
           subtitle={
             sent
               ? "Enter the 6-digit code from the email. Then you’ll record three short sentences, as when you set it up."
-              : "If the voice check keeps failing, you can record your Voice ID again. First we’ll email you a code, to make sure it’s you."
+              : fromSettings
+                ? "If your voice or microphone has changed, you can record your Voice ID again. First we’ll email you a code, to make sure it’s you."
+                : "If the voice check keeps failing, you can record your Voice ID again. First we’ll email you a code, to make sure it’s you."
           }
         />
       </div>
@@ -168,9 +184,15 @@ export function RecoverPage() {
           {busy === "sending" ? "Sending…" : "Send a new code"}
         </button>
       )}
-      <Link to="/verify" className={styles.secondaryLink}>
-        Back to the voice check
-      </Link>
+      {fromSettings ? (
+        <Link to="/settings" className={styles.secondaryLink}>
+          Back to Settings
+        </Link>
+      ) : (
+        <Link to="/verify" className={styles.secondaryLink}>
+          Back to the voice check
+        </Link>
+      )}
 
       <ProtectedNote>Your current Voice ID keeps working until the new one is complete</ProtectedNote>
     </Page>

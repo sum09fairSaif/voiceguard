@@ -24,8 +24,19 @@ export function PrivacyPage() {
           <h2 id="privacy-account">Your account</h2>
           <p>
             Your name, email address and password. The password is stored only as a one-way hash, never as you typed it.
-            We keep these, and your voiceprint, for as long as your account exists. Deleting an account isn’t available
-            yet. An account whose email address is never confirmed is deleted after 24 hours.
+            We keep these, and your voiceprint, for as long as your account exists. An account whose email address is
+            never confirmed is deleted after 24 hours.
+          </p>
+        </section>
+
+        <section className={styles.section} aria-labelledby="privacy-deleting">
+          <h2 id="privacy-deleting">Deleting your account</h2>
+          <p>
+            You can delete your account at any time from Settings, after a voice check and with your password. It
+            deletes your account, your details and your voiceprint straight away, signs you out on every device, and
+            can’t be undone. We email you to confirm. The security records described below stay until they expire
+            after 30 days, and PostHog’s copy as long as the usage information. Neither holds your name or email
+            address. You can sign up again later with the same address, as a new account.
           </p>
         </section>
 
@@ -44,7 +55,9 @@ export function PrivacyPage() {
           <p>
             Sign-ins, lockouts and voice-check results, so we can spot and stop attacks. They hold a coded id instead of
             your account id, never your email or IP address, and are deleted from our database after 30 days. A copy
-            also goes to PostHog, under the same coded id, and is kept as long as the usage information below.
+            also goes to PostHog, under the same coded id, and is kept as long as the usage information below. To
+            limit repeated attempts, we count requests from each IP address, but keep only a code made from it with a
+            server secret, never the address itself, and each count is deleted when its time window ends.
           </p>
         </section>
 

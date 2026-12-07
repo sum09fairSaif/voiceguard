@@ -1,10 +1,11 @@
 import { api } from "./client";
 
-// Recording a new Voice ID when the voice check keeps failing (#20). Both
-// calls use the signed-in session (the password); the code goes to the
+// Recording a new Voice ID when the voice check keeps failing (#20), or from
+// Settings (#252). Both calls use the signed-in session; the code goes to the
 // account's own address, so neither takes an email.
 
-// Only while voice checks are paused after failed tries (409 otherwise).
+// For a session that passed a voice check, or while voice checks are paused
+// after failed tries (409 otherwise).
 export async function requestRecoveryCode(): Promise<void> {
   await api.post("/api/recovery/code");
 }

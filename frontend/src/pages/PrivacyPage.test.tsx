@@ -26,10 +26,23 @@ describe("Privacy note", () => {
     expect(screen.getByText(/deleted from our database after 30 days/)).toHaveTextContent(/copy also goes to PostHog/);
   });
 
-  it("says deleting an account isn't available yet, and gives no address that might not be read", () => {
+  it("says IP addresses are counted only as a code made with a server secret (#254)", () => {
     renderPage();
 
-    expect(screen.getByText(/Deleting an account isn’t available yet/)).toBeInTheDocument();
+    expect(screen.getByText(/deleted from our database after 30 days/)).toHaveTextContent(
+      /keep only a code made from it with a server secret, never the address itself/,
+    );
+  });
+
+  it("says how deleting an account works and what is kept, and gives no address that might not be read", () => {
+    renderPage();
+
+    const deleting = screen.getByRole("region", { name: "Deleting your account" });
+    expect(deleting).toHaveTextContent(/from Settings/);
+    expect(deleting).toHaveTextContent(/can’t be undone/);
+    expect(deleting).toHaveTextContent(/30 days/);
+    expect(deleting).toHaveTextContent(/PostHog/);
+    expect(screen.queryByText(/isn’t available yet/)).not.toBeInTheDocument();
     expect(screen.queryByText(/@/)).not.toBeInTheDocument();
   });
 });

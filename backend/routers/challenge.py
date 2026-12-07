@@ -33,7 +33,12 @@ def new_challenge(
     ensure_not_locked(voice_failures, user_id)
     count_client_request(rate_limits, "challenge", request, config.CHALLENGE_CLIENT_LIMIT)
     count_request(
-        rate_limits, "challenge", user_id, config.CHALLENGE_RATE_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS
+        rate_limits,
+        "challenge",
+        user_id,
+        config.CHALLENGE_RATE_LIMIT,
+        config.RATE_LIMIT_WINDOW_SECONDS,
+        account=user_id,
     )
     challenge = create_challenge(challenges, user_id)
     return ChallengeResponse(
