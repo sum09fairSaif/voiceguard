@@ -69,39 +69,60 @@ Models = Callable[[np.ndarray], tuple[list[float], float | None]]
 
 logger = logging.getLogger("model-service")
 
-# The loaded speaker model, set once by load_models().
-_model = None
+# The speaker model for each device it runs on, by device name: all loaded
+# at startup by load_models(), then only read. No copy is ever moved, so a
+# check on one device can't pull a model away from a check on another (#245).
+_models: dict[str, Any] = {}
 
 
 def load_models() -> Models:
-    global _model
+    """Load both models on the CPU and, on ZeroGPU, on the GPU too. Every
+    copy is made here, before any check runs."""
+    _models.clear()
+    _models["cpu"] = load_speaker_model("cpu")
+    liveness.load_model()
+    if spaces is not None:
+        # The Space takes two checks at once, so one can be on the GPU while
+        # the other falls back to the CPU: each needs its own copy. ZeroGPU
+        # emulates CUDA outside @spaces.GPU, and its docs ask for models to
+        # be placed on "cuda" here at startup; placing them inside the GPU
+        # call is much slower (huggingface.co/docs/hub/spaces-zerogpu).
+        try:
+            _models["cuda"] = load_speaker_model("cuda")
+            liveness.add_device("cuda")
+        except Exception:
+            # Still answer, on the CPU only, rather than fail to start.
+            _models.pop("cuda", None)
+            logger.exception("Couldn't place the models on the GPU; every check will run on the CPU.")
+    logger.info("models ready on %s", ", ".join(_models))
+    return run_models
+
+
+def load_speaker_model(device: str):
+    """The speaker model, on `device`. Downloaded the first time, then read
+    from MODEL_DIR."""
     # Imported here so tests can run without PyTorch installed.
     from speechbrain.inference.speaker import EncoderClassifier
     from speechbrain.utils.fetching import LocalStrategy
 
-    # Loaded on the CPU: ZeroGPU only allows the GPU inside a @spaces.GPU
-    # function, and loading onto "cuda" would touch it at startup.
-    _model = EncoderClassifier.from_hparams(
+    model = EncoderClassifier.from_hparams(
         source=MODEL_SOURCE,
         savedir=MODEL_DIR,
-        run_opts={"device": "cpu"},
+        run_opts={"device": device},
         # Copy rather than symlink the downloaded files: Windows only allows
         # symlinks for admins, and this keeps local runs working there.
         local_strategy=LocalStrategy.COPY,
     )
-    _model.eval()
-    liveness.load_model()
-    return run_models
+    model.eval()
+    return model
 
 
 def _embed(samples: np.ndarray, device: str) -> list[float]:
     import torch
 
-    if _model.device != device:
-        _model.mods.to(device)
-        _model.device = device
+    model = _models[device]  # this device's own copy, never moved (#245)
     with torch.no_grad():
-        embedding = _model.encode_batch(torch.from_numpy(samples).unsqueeze(0))
+        embedding = model.encode_batch(torch.from_numpy(samples).unsqueeze(0))
     return embedding.squeeze().cpu().tolist()
 
 
@@ -123,7 +144,8 @@ if spaces is not None:
 
 def run_models(samples: np.ndarray) -> tuple[list[float], float | None]:
     """Return the embedding and liveness score, on ZeroGPU's GPU when there is one."""
-    if spaces is not None:
+    # Only if the GPU copies were placed at startup (see load_models).
+    if spaces is not None and "cuda" in _models:
         try:
             return _run_on_gpu(samples)
         except Exception:
@@ -236,6 +258,8 @@ def build_demo(run_models: Models):
 
 
 if __name__ == "__main__":
+    # So the Space's logs show which devices the models are on at startup.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     # The models load before launch, so ZeroGPU sees the @spaces.GPU
     # function when it checks at startup.
     demo = build_demo(load_models())
