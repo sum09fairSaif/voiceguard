@@ -22,10 +22,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from fastapi import Depends
+from pymongo import ReturnDocument
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
 import config
+from audit import track
 from db import get_switches_collection
 
 logger = logging.getLogger("voiceguard.switches")
@@ -83,15 +85,29 @@ def is_on(name: str, store: Callable[[], Collection], now: float | None = None) 
     return on
 
 
-def set_switch(store: Collection, name: str, on: bool, by: str, reason: str) -> None:
-    """Flip a switch (used by scripts/switch.py). Keeps who, when and why."""
+def set_switch(store: Collection, name: str, on: bool, by: str, reason: str) -> bool | None:
+    """Flip a switch (used by scripts/switch.py). Keeps who, when and why.
+
+    A change (off to on or on to off) is also recorded as a security event,
+    `switch_paused` or `switch_resumed` with the switch's name as its reason
+    (#251). Who and why stay here only: the event names no one. Setting a
+    switch to the state it's already in records nothing.
+
+    Returns None when nothing changed (so nothing was recorded), else
+    whether the event was saved in the security events (audit.track)."""
     if name not in NAMES:
         raise ValueError(f"Unknown switch: {name}. Choose from {', '.join(NAMES)}.")
-    store.update_one(
+    before = store.find_one_and_update(
         {"_id": name},
         {"$set": {"on": on, "changed_by": by, "changed_at": datetime.now(UTC), "reason": reason}},
         upsert=True,
+        return_document=ReturnDocument.BEFORE,
     )
+    # A switch with no record yet is on.
+    was_on = bool(before.get("on", True)) if before else True
+    if was_on == on:
+        return None
+    return track("switch_resumed" if on else "switch_paused", reason=name)
 
 
 def require(name: str):
