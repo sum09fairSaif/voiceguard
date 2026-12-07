@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import math
 import uuid
@@ -33,6 +32,7 @@ from email_verification import (
     mark_verified,
     unverified_fields,
 )
+from keyed_hash import EMAIL_CODE, address_key
 from login_lockout import clear_failures, login_subjects, record_failure, seconds_locked
 from rate_limit import count_client_request, count_request
 from schemas import (
@@ -181,8 +181,9 @@ def _new_account(user_id: ObjectId, full_name: str, email: str, password_hash: s
 
 
 def _address_key(email: str) -> str:
-    # Hashed, like the sign-in lockout: the counters never keep addresses.
-    return hashlib.sha256(email.encode("utf-8")).hexdigest()
+    # A keyed hash, like the sign-in lockout: the counters never keep
+    # addresses, or anything that leads back to one (#270).
+    return address_key(EMAIL_CODE, email)
 
 
 def _email_taken() -> HTTPException:
