@@ -14,6 +14,7 @@ import { TextField } from "../components/TextField";
 import { signOutOnServer, type SignOutState } from "../hooks/useSignOut";
 import { useStillShown } from "../hooks/useStillShown";
 import type { ConfirmEmailState } from "./ConfirmEmailPage";
+import type { AccountDeletedState } from "./DeleteAccountPage";
 import type { ForgotPasswordState } from "./ForgotPasswordPage";
 import type { PasswordChangedState } from "./ResetPasswordPage";
 import styles from "./SignInPage.module.css";
@@ -23,9 +24,12 @@ import { validateSignIn, type SignInErrors, type SignInForm } from "./signInVali
 // a voice check needs a sign-in, which needs the password first.
 export function SignInPage() {
   const navigate = useNavigate();
-  const arrivedWith = useLocation().state as (SignOutState & Partial<PasswordChangedState>) | null;
+  const arrivedWith = useLocation().state as
+    | (SignOutState & Partial<PasswordChangedState> & Partial<AccountDeletedState>)
+    | null;
   const serverSignOutFailed = arrivedWith?.serverSignOutFailed === true;
   const passwordChanged = arrivedWith?.passwordChanged === true;
+  const accountDeleted = arrivedWith?.accountDeleted === true;
   // Only the server can clear the sign-in cookie, so a failed sign-out can
   // be tried again from here.
   const [signOutRetry, setSignOutRetry] = useState<"failed" | "done" | null>(serverSignOutFailed ? "failed" : null);
@@ -125,6 +129,13 @@ export function SignInPage() {
         {signOutRetry === "done" && (
           <p className={styles.notice} role="status">
             You're signed out.
+          </p>
+        )}
+
+        {accountDeleted && (
+          <p className={styles.notice} role="status">
+            Your account has been deleted, along with your Voice ID, and you’ve been signed out on every device. We’ve
+            emailed you to confirm.
           </p>
         )}
 

@@ -14,7 +14,9 @@ export type ActivityKind =
   | "voice_check_incomplete"
   | "voice_checks_paused"
   | "password_reset_requested"
-  | "password_reset";
+  | "password_reset"
+  | "recovery_code_sent"
+  | "voiceprint_replaced";
 
 export type ActivityEvent = { kind: ActivityKind; at: string };
 

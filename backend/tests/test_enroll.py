@@ -1178,3 +1178,126 @@ def test_if_the_second_sign_out_fails_the_replacement_still_completes(
     assert "voiceprint_replaced_second_revoke_failed" in caplog.text
     # The first sign-out worked, so the sessions from before still ended.
     assert client.get(STATUS_URL, headers=other_device).status_code == 401
+
+
+# --- Replacing from Settings, in a voice-verified session (#252) ------------------
+
+
+class CodeOutbox:
+    """Keeps every email, text included, so a test can read the code."""
+
+    def __init__(self):
+        self.sent = []
+
+    def __call__(self, to, subject, text, purpose):
+        self.sent.append({"to": to, "subject": subject, "text": text, "purpose": purpose})
+
+    def last_code(self):
+        import re
+
+        return re.search(r"\b(\d{6})\b", next(m for m in reversed(self.sent) if m["purpose"] == "voice_recovery")["text"]).group(1)
+
+
+@pytest.fixture
+def from_settings(client, users, voiceprints, no_grace):
+    """An enrolled account, made a while ago, voice checks NOT paused, with
+    emails caught for both the code and the notice."""
+    from email_sender import get_email_sender, get_optional_email_sender
+
+    made(users, minutes_ago=120)
+    save_voiceprint(voiceprints, USER_ID, OLD_VOICE)
+    box = CodeOutbox()
+    app.dependency_overrides[get_email_sender] = lambda: box
+    app.dependency_overrides[get_optional_email_sender] = lambda: box
+    return box
+
+
+def voice_verified(sid="v1"):
+    from security import create_verified_token
+
+    return {"Authorization": f"Bearer {create_verified_token(USER_ID, sid)}"}
+
+
+def start_from_settings(client, outbox, sid="v1"):
+    assert client.post("/api/recovery/code", headers=voice_verified(sid)).status_code == 202
+    response = client.post("/api/recovery/verify", json={"code": outbox.last_code()}, headers=voice_verified(sid))
+    assert response.status_code == 200
+
+
+def test_settings_replaces_the_voice_id_end_to_end(client, embedder, from_settings, voiceprints, audit_events):
+    from voiceprints import build_voiceprint
+
+    other_device = voice_verified("another-device")
+    start_from_settings(client, from_settings)
+    assert client.get(STATUS_URL, headers=voice_verified()).json()["replacing"] is True
+
+    for n in range(config.ENROLL_SAMPLES_REQUIRED):
+        response = send(client, headers=voice_verified())
+        if n < config.ENROLL_SAMPLES_REQUIRED - 1:
+            # The old Voice ID keeps working until the new one is complete.
+            assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "enrolled"
+    assert load_voiceprint(voiceprints, USER_ID) == pytest.approx(build_voiceprint(TAKES))
+    # Every session ends, this one too: the user signs in again with the new voice.
+    assert client.get(STATUS_URL, headers=voice_verified()).status_code == 401
+    assert client.get(STATUS_URL, headers=other_device).status_code == 401
+    # The owner is told.
+    assert [m["purpose"] for m in from_settings.sent] == ["voice_recovery", "voice_replaced"]
+    assert "voiceprint_replaced" in [e["event"] for e in audit_events.find({}, {"_id": 0})]
+
+
+def test_a_password_only_session_cant_replace_from_settings(client, embedder, from_settings, voiceprints):
+    password_only = recovery_session("p1")
+
+    assert client.post("/api/recovery/code", headers=password_only).status_code == 409
+    assert from_settings.sent == []
+    assert send(client, headers=password_only).status_code == 409
+    assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
+
+
+def test_a_wrong_code_from_settings_records_nothing(client, embedder, from_settings, voiceprints):
+    assert client.post("/api/recovery/code", headers=voice_verified()).status_code == 202
+    wrong = f"{(int(from_settings.last_code()) + 1) % 10**6:06d}"
+
+    assert client.post("/api/recovery/verify", json={"code": wrong}, headers=voice_verified()).status_code == 400
+    assert send(client, headers=voice_verified()).status_code == 409
+    assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
+
+
+def test_a_replacement_abandoned_halfway_keeps_the_old_voice(
+    client, embedder, from_settings, users, voiceprints, enrollments
+):
+    start_from_settings(client, from_settings)
+    for _ in range(config.ENROLL_SAMPLES_REQUIRED - 1):
+        assert send(client, headers=voice_verified()).status_code == 200
+
+    # The user walks away; the time to record runs out.
+    users.update_one(
+        {"_id": ObjectId(USER_ID)},
+        {"$set": {"recovery_at": datetime.now(UTC) - timedelta(minutes=config.ENROLL_WINDOW_MINUTES + 1)}},
+    )
+
+    assert send(client, headers=voice_verified()).status_code == 409
+    assert load_voiceprint(voiceprints, USER_ID) == OLD_VOICE
+    # Still signed in, and the account still shows the old Voice ID in place.
+    body = client.get(STATUS_URL, headers=voice_verified()).json()
+    assert body["status"] == "enrolled"
+    assert body["replacing"] is False
+    assert [m["purpose"] for m in from_settings.sent] == ["voice_recovery"]
+
+
+def test_starting_again_after_abandoning_begins_from_nothing(client, embedder, from_settings, users, enrollments):
+    start_from_settings(client, from_settings)
+    send(client, headers=voice_verified())
+    users.update_one(
+        {"_id": ObjectId(USER_ID)},
+        {"$set": {"recovery_at": datetime.now(UTC) - timedelta(minutes=config.ENROLL_WINDOW_MINUTES + 1)}},
+    )
+
+    start_from_settings(client, from_settings)
+
+    body = client.get(STATUS_URL, headers=voice_verified()).json()
+    assert body["status"] == "not_started"
+    assert body["replacing"] is True
