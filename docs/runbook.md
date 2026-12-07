@@ -29,6 +29,7 @@ Who is watching, and when, is in the team's own rota (not in this repo).
   | `client_address_missing` | Per-client limits can't tell clients apart (check `CLIENT_IP_SOURCE`) |
   | `switch_unreadable` | A pause switch couldn't be read; the last value is kept |
   | `email_unavailable` | Sending email is failing |
+  | `audit_not_recorded` | A security event wasn't saved, or didn't reach PostHog |
   | `Server not configured` | A required setting is missing on the server |
 
 - **The pause switches:** `python scripts/switch.py status` (see below).
@@ -50,8 +51,8 @@ is paused for now.
 takes up to 30 seconds to apply, so wait that long before pausing `enrollment`.
 A new account can only set up its Voice ID within 30 minutes of signing up, or of
 confirming its email when confirmation is on, so anyone whose 30 minutes start
-while enrollment is paused misses that window for good (until account recovery
-exists). A `signups` pause holds both signing up and confirming (see below).
+while enrollment is paused misses that window for good (recovery only replaces
+a Voice ID that already exists). A `signups` pause holds both signing up and confirming (see below).
 Turn them back on the other way round: `enrollment` first, wait 30 seconds, then
 `signups`, so no new account starts its 30 minutes while enrollment is still off.
 `switch.py` warns when enrollment is off and sign-ups are on.
@@ -68,11 +69,11 @@ expires (15 minutes), and after that they ask for a new one. An account that
 never confirms is deleted after 24 hours, so in a pause longer than that, some
 people will need to sign up again.
 
-**Pausing `enrollment` also pauses recording a new Voice ID** (#20). Once failed
-voice checks have paused someone's checks, they can ask for an emailed code and
-record a new Voice ID; a confirmed code opens 30 minutes for that, so both the
-code and the recording wait until enrollment is back. Their old Voice ID keeps
-working meanwhile.
+**Pausing `enrollment` also pauses replacing a Voice ID** (#20, #252). Once
+failed voice checks have paused someone's checks, or from Settings, they can
+ask for an emailed code and record a new Voice ID; a confirmed code opens 30
+minutes for that, so both the code and the recording wait until enrollment is
+back. Their old Voice ID keeps working meanwhile.
 
 From `backend/`, with the virtual environment active and the team `.env`:
 
@@ -83,7 +84,9 @@ python scripts/switch.py signups on  --by <your name> --reason "<why>"
 ```
 
 The API picks a change up within 30 seconds, as long as it can read the database.
-Each change keeps who, when and why. If the database can't be read, the API keeps
+Each change keeps who, when and why, and is also recorded as a security event
+(`switch_paused` / `switch_resumed`); the script warns if that event couldn't be
+saved or didn't reach PostHog. The switch itself has changed either way. If the database can't be read, the API keeps
 the last value it read (`switch_unreadable` in the log), or leaves the part on if
 it hasn't read one since it started. Backup for that case: on the server, set
 `SIGNUPS_ENABLED`, `VOICE_CHECKS_ENABLED` or `ENROLLMENT_ENABLED` to `false` and
@@ -129,7 +132,7 @@ an address at the hosting edge needs the hosting account owner.
 
 | Secret | What to do | Side effect |
 |---|---|---|
-| `JWT_SECRET` | New long random value on the server, redeploy | Everyone is signed out |
+| `JWT_SECRET` | New long random value on the server, redeploy | Everyone is signed out. Sign-in lockouts and per-address limits start over, and older security events no longer show on anyone's Activity screen (all are keyed with it) |
 | Database password | Change it in the database host, then on the server and in the team `.env` | Brief outage while switching |
 | Speech-to-text API key | New key in the provider's dashboard, then on the server; delete the old one | None |
 | `EMAIL_API_KEY` (email sending) | New key in the email provider's dashboard, then on the server; delete the old one | Emails fail until the new key is set |

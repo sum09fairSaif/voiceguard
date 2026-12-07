@@ -34,6 +34,20 @@ describe("Privacy note", () => {
     );
   });
 
+  it("says email addresses are counted the same way (#270)", () => {
+    renderPage();
+
+    expect(screen.getByText(/deleted from our database after 30 days/)).toHaveTextContent(
+      /each IP address and for each email address, but for each we keep only a code/,
+    );
+  });
+
+  it("says security notices are emailed too", () => {
+    renderPage();
+
+    expect(screen.getByRole("region", { name: "Emails" })).toHaveTextContent(/security notices/);
+  });
+
   it("says how deleting an account works and what is kept, and gives no address that might not be read", () => {
     renderPage();
 

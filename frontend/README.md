@@ -71,11 +71,20 @@ in for the browser's recording APIs.
 | `/` | Welcome screen for signed-out visitors; anyone signed in goes to `/enroll` |
 | `/signin` | Sign in with email and password, then go on to the voice check (enrolled accounts) or enrollment (everyone else) |
 | `/signup` | Create an account |
+| `/confirm-email` | Enter the 6-digit code emailed at signup (when email verification is on) |
+| `/forgot-password` | Ask for a password reset link |
+| `/reset-password` | Set a new password; the emailed link opens this |
+| `/privacy` | What VoiceGuard keeps, for how long, and what it never keeps |
 | `/enroll` | Set up a Voice ID: consent, three recorded samples, confirmation (signed in only) |
 | `/verify` | Read the challenge passage aloud and submit the recording (signed in only) |
-| `/result` | Result of the voice check, with a breakdown per check (signed in only) |
+| `/result` | Result of the voice check: verified or not, and tries left, never which check failed (signed in only). Verified goes on to `/account` |
+| `/recover` | Replace the Voice ID with an emailed code, after voice checks pause or (`?from=settings`) from Settings (signed in only) |
+| `/account` | Home: the account and its last sign-in (voice-verified only) |
+| `/activity` | The account's own security events from the last 30 days (voice-verified only) |
+| `/settings` | Change password, replace Voice ID, delete account, sign out (voice-verified only) |
+| `/settings/delete-account` | Delete the account, with the password typed again (voice-verified only) |
 
-Any other address redirects to `/`. A signed-out visit to a signed-in screen redirects to `/signin`.
+Any other address redirects to `/`. A signed-out visit to a signed-in screen redirects to `/signin`, and a password-only session on a voice-verified screen goes to `/verify`.
 
 ## Code layout
 
@@ -83,7 +92,8 @@ Any other address redirects to `/`. A signed-out visit to a signed-in screen red
 src/
   api/          calls to the backend (one file per endpoint group) and error wording
   components/   reusable pieces of the UI, each with its own CSS module
-  hooks/        useChallenge (fetch and count down the passage), useRecorder (microphone)
+  hooks/        useChallenge (fetch and count down the passage), useRecorder (microphone),
+                useMe and useSignedInData (load signed-in data), useSignOut
   pages/        one component per screen
   utils/        small helpers: countdown, passage formatting, result wording
   assets/icons/ SVG icons exported from Figma

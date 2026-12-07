@@ -56,8 +56,9 @@ export function PrivacyPage() {
             Sign-ins, lockouts and voice-check results, so we can spot and stop attacks. They hold a coded id instead of
             your account id, never your email or IP address, and are deleted from our database after 30 days. A copy
             also goes to PostHog, under the same coded id, and is kept as long as the usage information below. To
-            limit repeated attempts, we count requests from each IP address, but keep only a code made from it with a
-            server secret, never the address itself, and each count is deleted when its time window ends.
+            limit repeated attempts, we count requests from each IP address and for each email address, but for each we
+            keep only a code made from it with a server secret, never the address itself, and each count is deleted when
+            its time window ends.
           </p>
         </section>
 
@@ -75,7 +76,10 @@ export function PrivacyPage() {
 
         <section className={styles.section} aria-labelledby="privacy-email">
           <h2 id="privacy-email">Emails</h2>
-          <p>Codes and password reset links are sent through Resend. Reset links stop working after 30 minutes.</p>
+          <p>
+            Codes, password reset links and security notices (such as a replaced Voice ID or a deleted account) are sent
+            through Resend. Reset links stop working after 30 minutes.
+          </p>
         </section>
 
         <Link to="/signup" className={styles.back}>
