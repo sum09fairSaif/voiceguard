@@ -36,6 +36,7 @@ function renderSettings() {
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/account" element={<p>home screen</p>} />
         <Route path="/forgot-password" element={<p>reset screen</p>} />
+        <Route path="/settings/delete-account" element={<p>delete account screen</p>} />
         <Route path="/recover" element={<RecoverStandIn />} />
         <Route path="/signin" element={<p>sign-in screen</p>} />
         <Route path="/verify" element={<p>passage screen</p>} />
@@ -54,6 +55,16 @@ afterEach(() => {
 });
 
 describe("Settings", () => {
+  it("offers deleting the account on its own screen (#253)", async () => {
+    mockGetMe.mockResolvedValue(ME);
+    const user = userEvent.setup();
+    renderSettings();
+
+    await user.click(await screen.findByRole("link", { name: "Delete account" }));
+
+    expect(screen.getByText("delete account screen")).toBeInTheDocument();
+  });
+
   it("starts replacing the Voice ID, from Settings (#252)", async () => {
     mockGetMe.mockResolvedValue(ME);
     const user = userEvent.setup();

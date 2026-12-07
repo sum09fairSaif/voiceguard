@@ -3,6 +3,7 @@ import { RequireSession } from "./components/RequireSession";
 import { AccountPage } from "./pages/AccountPage";
 import { ActivityPage } from "./pages/ActivityPage";
 import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
+import { DeleteAccountPage } from "./pages/DeleteAccountPage";
 import { EnrollPage } from "./pages/enroll/EnrollPage";
 import { ForgotPasswordPage } from "./pages/ForgotPasswordPage";
 import { PassagePage } from "./pages/PassagePage";
@@ -81,6 +82,14 @@ function App() {
           element={
             <RequireSession>
               <SettingsPage />
+            </RequireSession>
+          }
+        />
+        <Route
+          path="/settings/delete-account"
+          element={
+            <RequireSession>
+              <DeleteAccountPage />
             </RequireSession>
           }
         />

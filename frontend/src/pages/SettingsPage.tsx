@@ -16,7 +16,8 @@ const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 // design's "Voice sign in" and "Security notifications" come when they have
 // something behind them. "Replace Voice ID" (the design's "Manage Voice ID",
 // #252) records a new one after an emailed code. "Change password" uses the
-// emailed reset link, which also signs the account out everywhere.
+// emailed reset link, which also signs the account out everywhere. "Delete
+// account" (#253) confirms with the password on its own screen.
 export function SettingsPage() {
   const { me, error } = useMe();
   const signOut = useSignOut();
@@ -87,6 +88,12 @@ export function SettingsPage() {
               <li className={styles.row}>
                 <Link to="/forgot-password" className={styles.rowLink}>
                   <span>Change password</span>
+                  <img src={rowArrow} alt="" width={11.12} height={8.29} />
+                </Link>
+              </li>
+              <li className={styles.row}>
+                <Link to="/settings/delete-account" className={styles.rowLink}>
+                  <span>Delete account</span>
                   <img src={rowArrow} alt="" width={11.12} height={8.29} />
                 </Link>
               </li>
