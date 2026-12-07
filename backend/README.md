@@ -64,6 +64,10 @@ ruff check .
   (signing out, ending every session), `session_cookie.py`,
   `email_verification.py`, `password_reset.py`, `recovery.py` (codes to
   replace a Voice ID), `account_deletion.py`
+- `schemas.py`: every request and response body (Pydantic models)
+- `passages.py` (the random sentences) and `challenges.py` (single-use
+  passages with their expiry); `audio_upload.py` checks an uploaded
+  recording's type and size
 - `voiceprints.py`: encrypted voiceprints, one per account
 - `client_address.py`: which client sent a request (`CLIENT_IP_SOURCE`), for
   per-client limits, kept only as a keyed hash. Set `CLIENT_IP_SOURCE=peer`

@@ -34,9 +34,10 @@ export function PrivacyPage() {
           <p>
             You can delete your account at any time from Settings, after a voice check and with your password. It
             deletes your account, your details and your voiceprint straight away, signs you out on every device, and
-            can’t be undone. We email you to confirm. The security records described below stay until they expire
-            after 30 days, and PostHog’s copy as long as the usage information. Neither holds your name or email
-            address. You can sign up again later with the same address, as a new account.
+            can’t be undone. We email you to confirm, if the email can be sent. The security records described below
+            stay until they expire after 30 days, and PostHog’s copy as long as the usage information. Neither holds
+            your name or email address. Counts of recent attempts on your account are deleted when their time window
+            ends, within a day. You can sign up again later with the same address, as a new account.
           </p>
         </section>
 
@@ -53,7 +54,8 @@ export function PrivacyPage() {
         <section className={styles.section} aria-labelledby="privacy-security">
           <h2 id="privacy-security">Security records</h2>
           <p>
-            Sign-ins, lockouts and voice-check results, so we can spot and stop attacks. They hold a coded id instead of
+            Security events, such as sign-ins, lockouts, voice-check results, password resets, Voice ID replacements,
+            account deletions and blocked repeated attempts, so we can spot and stop attacks. They hold a coded id instead of
             your account id, never your email or IP address, and are deleted from our database after 30 days. A copy
             also goes to PostHog, under the same coded id, and is kept as long as the usage information below. To
             limit repeated attempts, we count requests from each IP address and for each email address, but for each we
@@ -78,7 +80,8 @@ export function PrivacyPage() {
           <h2 id="privacy-email">Emails</h2>
           <p>
             Codes, password reset links and security notices (such as a replaced Voice ID or a deleted account) are sent
-            through Resend. Reset links stop working after 30 minutes.
+            through Resend. Reset links stop working after 30 minutes. If a security notice can’t be sent, the change
+            still goes ahead.
           </p>
         </section>
 

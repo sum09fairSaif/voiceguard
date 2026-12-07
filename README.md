@@ -91,8 +91,12 @@ as soon as the voiceprint is built or the checks have run.
   ID and delete the account.
 - **Delete your account (#253):** from Settings, with the password typed
   again. The voiceprint, every record kept for the account and the account
-  itself are deleted, every session ends, and the owner is emailed. Only the
-  security events (coded id only) stay, until they expire after 30 days.
+  itself are deleted, every session ends, and the owner is emailed (best
+  effort: the deletion still goes ahead if the email can't be sent). What
+  stays: the security events (coded id only), until they expire after 30
+  days; rate-limit counts for the account, until their time window ends (at
+  most a day); and a passage asked for at the very moment of deletion, until
+  it expires two minutes later.
 - **Abuse limits:** limits per client and per account on every route, so one
   sender is stopped without affecting anyone else. Client addresses and email
   addresses are kept only as a hash made with a server key (#254, #270). 5 wrong passwords within
@@ -105,8 +109,8 @@ as soon as the voiceprint is built or the checks have run.
   address, and that session may then record for 30 minutes. Someone who can
   still pass the voice check can do the same from Settings. The old Voice ID
   works until the new one is complete. The code never opens the account: once
-  the new Voice ID is saved, every session ends, the owner is emailed, and they
-  sign in and pass a voice check with it.
+  the new Voice ID is saved, every session ends, the owner is emailed (best
+  effort), and they sign in and pass a voice check with it.
 
 ## Project status
 
@@ -143,7 +147,8 @@ voice matches. Without a voiceprint, a correct reading ends as
 
 Treat the liveness check as a strong speed bump, not a guarantee. The model
 in use (`aasist-xlsr-tune`, XLS-R + AASIST fine-tuned by the team) has a 9.8%
-error rate on In-the-Wild deepfakes it never trained on. On the team's own
+equal error rate on In-the-Wild, a deepfake set it never trained on; at the
+threshold the app uses, 14.4% of those deepfakes still pass. On the team's own
 recordings, on the two speakers its threshold wasn't chosen on, it rejected 1
 of 20 live reads and let through 1 of 6 replays. It hasn't been tested against
 voice clones of our own voices. Training tools and results are in
@@ -160,8 +165,8 @@ link it creates on its own line here. GitHub shows that as a video player. -->
 
 ## How to use it
 
-1. Open the [live app](https://app.get-voiceguard.tech/) and create an account (or sign in, if you already have one), then enter the 6-digit code emailed to you.
-2. Set up your Voice ID straight away: read three short sentences aloud. You have 30 minutes from confirming your email to do this.
+1. **New account:** open the [live app](https://app.get-voiceguard.tech/), create an account, then enter the 6-digit code emailed to you.
+2. Set up your Voice ID straight away: read three short sentences aloud. You have 30 minutes from confirming your email to do this. (Already have an account? Skip to step 3: signing in sends no code.)
 3. Each sign-in: enter your password, then read the sentence on screen aloud (for example "The sleepy tiger polished the rusty lantern near the bridge."): tap the microphone, read, tap again to stop, then **Submit**. Each phrase can be used once and expires after two minutes; **New phrase** gets another.
 4. The result screen says whether you're verified, and how many tries are left if not (not which check failed). Once verified, you're on Home, with **Activity** and **Settings** in the tab bar.
 
@@ -213,7 +218,7 @@ curl -X POST $API/api/verify -H "Authorization: Bearer <access_token>" \
 | POST | `/api/recovery/verify` | Confirm the code: this session may record a new Voice ID for 30 minutes (through `/api/enroll/samples`). Only in the session that asked for it; a wrong, used or expired code all get the same 400 | Same as above |
 | GET | `/api/me` | The account summary (name, email, dates, previous sign-in); 403 with a limited token | Voice-verified token |
 | GET | `/api/activity` | The account's own security events from the last 30 days, newest first (at most 50): what happened and when, never why | Voice-verified token |
-| DELETE | `/api/account` | Delete the account and everything kept for it, with the password typed again (`{"password": ...}`); 400 for a wrong one, which counts towards the sign-in lockout. Ends every session and emails the owner | Voice-verified token |
+| DELETE | `/api/account` | Delete the account and everything kept for it (except the records that expire on their own, see [Key features](#key-features)), with the password typed again (`{"password": ...}`); 400 for a wrong one, which counts towards the sign-in lockout. Ends every session and emails the owner (best effort) | Voice-verified token |
 
 **Email verification (#110)** is behind the `EMAIL_VERIFICATION_REQUIRED`
 switch: on in the live app, off by default (so locally, unless you set it). When on, an account

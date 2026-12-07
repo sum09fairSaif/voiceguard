@@ -42,10 +42,28 @@ describe("Privacy note", () => {
     );
   });
 
-  it("says security notices are emailed too", () => {
+  it("says security notices are emailed too, best effort", () => {
     renderPage();
 
-    expect(screen.getByRole("region", { name: "Emails" })).toHaveTextContent(/security notices/);
+    const emails = screen.getByRole("region", { name: "Emails" });
+    expect(emails).toHaveTextContent(/security notices/);
+    expect(emails).toHaveTextContent(/can’t be sent, the change still goes ahead/);
+  });
+
+  it("names the newer security events, as examples", () => {
+    renderPage();
+
+    expect(screen.getByRole("region", { name: "Security records" })).toHaveTextContent(
+      /such as sign-ins, .*Voice ID replacements, account deletions/,
+    );
+  });
+
+  it("says what about a deleted account outlasts it, and for how long", () => {
+    renderPage();
+
+    const deleting = screen.getByRole("region", { name: "Deleting your account" });
+    expect(deleting).toHaveTextContent(/if the email can be sent/);
+    expect(deleting).toHaveTextContent(/Counts of recent attempts on your account are deleted .* within a day/);
   });
 
   it("says how deleting an account works and what is kept, and gives no address that might not be read", () => {

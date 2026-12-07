@@ -132,7 +132,7 @@ an address at the hosting edge needs the hosting account owner.
 
 | Secret | What to do | Side effect |
 |---|---|---|
-| `JWT_SECRET` | New long random value on the server, redeploy | Everyone is signed out. Sign-in lockouts and per-address limits start over, and older security events no longer show on anyone's Activity screen (all are keyed with it) |
+| `JWT_SECRET` | New long random value on the server, redeploy | Everyone is signed out. Email confirmation and Voice ID recovery codes already sent stop working (people ask for a new one). Sign-in lockouts and the per-client and per-email limits start over, and older security events no longer show on anyone's Activity screen (all are keyed with it) |
 | Database password | Change it in the database host, then on the server and in the team `.env` | Brief outage while switching |
 | Speech-to-text API key | New key in the provider's dashboard, then on the server; delete the old one | None |
 | `EMAIL_API_KEY` (email sending) | New key in the email provider's dashboard, then on the server; delete the old one | Emails fail until the new key is set |
