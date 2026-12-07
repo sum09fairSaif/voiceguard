@@ -204,9 +204,10 @@ check, and cleared at sign-out. Requests that change something must come from
 one of our own pages (their `Origin` is checked against `ALLOWED_ORIGINS`), so
 another site can't act with a signed-in user's cookie. The frontend and API
 must share a site for the browser to send the cookie (our own domain:
-`app.` and `api.` addresses). Until the frontend relies on the cookie alone,
-the token is also returned in the response (`TOKEN_IN_RESPONSE_BODY=true`) and
-an `Authorization: Bearer` header still works.
+`app.` and `api.` addresses). The frontend uses only the cookie (#192). Until
+`TOKEN_IN_RESPONSE_BODY=false` is set on the live API, the token is also
+returned in the response (the default is `true`) and an `Authorization: Bearer`
+header still works.
 
 Full request and response details are in the interactive docs at `/docs` on a
 local server with `DOCS_ENABLED=true` (they're off on the live API).
