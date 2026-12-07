@@ -50,6 +50,19 @@ const EVENTS: Record<ActivityKind, { title: string; detail: string; icon: Icon; 
     look: true,
   },
   password_reset: { title: "Password changed", detail: "Your password was reset", icon: LOCK, look: true },
+  // Like a password reset: worth a look if it wasn't you (#251).
+  recovery_code_sent: {
+    title: "Recovery code sent",
+    detail: "A code to replace your Voice ID was emailed to you",
+    icon: SHIELD,
+    look: true,
+  },
+  voiceprint_replaced: {
+    title: "Voice ID replaced",
+    detail: "A new voiceprint replaced your old one",
+    icon: SHIELD,
+    look: true,
+  },
 };
 
 // The server sends at most this many (backend audit.ACTIVITY_LIMIT).
@@ -85,9 +98,17 @@ function byDay(events: ActivityEvent[], now: Date): { day: string; events: Activ
   return groups;
 }
 
+// Kinds this screen knows how to word. The server can be newer than an open
+// tab's copy of the app (Render and Vercel deploy separately), so a kind
+// added later is skipped instead of breaking the whole screen.
+function isKnown(event: ActivityEvent): boolean {
+  return Object.hasOwn(EVENTS, event.kind);
+}
+
 // The user's security timeline, from Figma 19:476.
 export function ActivityPage() {
-  const { data: events, error } = useSignedInData(getActivity);
+  const { data, error } = useSignedInData(getActivity);
+  const events = data?.filter(isKnown) ?? null;
   const now = new Date();
   const toLook = events?.filter((event) => EVENTS[event.kind].look).length ?? 0;
 

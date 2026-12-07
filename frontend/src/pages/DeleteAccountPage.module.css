@@ -1,0 +1,67 @@
+/* The parts the confirm-email styles don't have. The checkbox is the same
+   real checkbox, drawn as the design's gold square, as on Voice ID setup
+   (EnrollIntro.module.css). */
+.status,
+.account,
+.kept {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--color-muted);
+}
+
+.status {
+  margin-top: 26px;
+}
+
+.account strong {
+  color: var(--color-primary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.kept {
+  margin-top: 28px;
+  text-align: center;
+}
+
+.kept a {
+  color: var(--color-primary);
+}
+
+.consent {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  /* A large tap target: the whole line toggles the box. */
+  min-height: 44px;
+  font-size: 14px;
+  line-height: 18px;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+.consentInput {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.box {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  border: 1.5px solid var(--color-gold);
+  display: grid;
+  place-items: center;
+}
+
+.consentInput:checked + .box {
+  background: var(--color-gold);
+}
+
+.consentInput:focus-visible + .box {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}

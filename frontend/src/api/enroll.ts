@@ -43,8 +43,10 @@ export const ENROLL_MESSAGES = {
   tooLoud: "That one sounded distorted, as if it was too loud. Move a little further from your microphone and try again.",
   inconsistent:
     "That one didn't sound quite like your other samples. Record it again in the same quiet place. If it keeps happening, start over.",
+  // Background noise lowers the liveness score of real, live reads (#244), so
+  // say that first: most people who see this aren't using a recording.
   notLive:
-    "That one didn't sound like someone speaking live. Read the phrase yourself, straight into your microphone, not from a recording or a speaker.",
+    "That one didn't sound like someone speaking live. Background noise can cause this, so move somewhere quieter, away from TVs, music or other people talking, and read the phrase straight into your microphone. Recordings and speakers aren't accepted.",
   missingWords: "We didn't catch every word of the phrase. Read all of it, word for word, without skipping any.",
   unreadable: "We couldn't make out that recording. Please record it again.",
   rejected: "That recording didn't work. Please record it again.",

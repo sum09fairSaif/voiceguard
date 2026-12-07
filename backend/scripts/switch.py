@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pymongo.collection import Collection
 
+import audit
 import config
 from db import get_switches_collection
 from switches import CACHE_SECONDS, NAMES, set_switch
@@ -53,6 +54,13 @@ STRANDING_WARNING = (
 )
 
 
+SAVE_FAILED = (
+    "Warning: the switch changed, but the change couldn't be saved in the security events. "
+    "The switch itself still keeps who and why."
+)
+POSTHOG_FAILED = "Warning: PostHog didn't get the switch event, so the dashboard may not show it."
+
+
 def strands_new_accounts(store: Collection) -> bool:
     """True when sign-ups are on but enrollment is off."""
 
@@ -78,7 +86,16 @@ def main(argv: list[str] | None = None, store: Collection | None = None) -> int:
         return 0
     if args.state is None or not args.by or not args.reason:
         parser.error("flipping a switch needs on/off, --by and --reason")
-    set_switch(store, args.switch, args.state == "on", by=args.by, reason=args.reason)
+    failed_before = audit.not_delivered()
+    saved = set_switch(store, args.switch, args.state == "on", by=args.by, reason=args.reason)
+    # A change is a security event too (None: nothing changed, nothing
+    # recorded). Say plainly where it didn't get to: the database, and
+    # PostHog, which is given a moment to take it before the script exits.
+    if saved is not None:
+        if not saved:
+            print(SAVE_FAILED, file=sys.stderr)
+        if not audit.flush() or audit.not_delivered() != failed_before:
+            print(POSTHOG_FAILED, file=sys.stderr)
     print(f"{args.switch} is now {args.state.upper()}. The API picks this up within {CACHE_SECONDS} seconds.")
     if strands_new_accounts(store):
         print(STRANDING_WARNING, file=sys.stderr)

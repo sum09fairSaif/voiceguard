@@ -126,7 +126,9 @@ def add_enrollment_sample(
     if not replacing and not _may_enroll(users, claims, user_id):
         track("enroll_sample_refused", user_id, reason="not_signup_session")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=NOT_NOW)
-    count_request(rate_limits, "enroll", user_id, config.ENROLL_RATE_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS)
+    count_request(
+        rate_limits, "enroll", user_id, config.ENROLL_RATE_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS, account=user_id
+    )
 
     recording, extension = read_recording(audio)
     # Checked before the model-service call, so a misconfigured server

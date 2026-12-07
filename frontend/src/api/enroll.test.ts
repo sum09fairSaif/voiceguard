@@ -44,6 +44,14 @@ describe("enrollment calls", () => {
 });
 
 describe("describeEnrollError", () => {
+  it("tells someone whose sample didn't sound live that background noise can cause it (#244)", () => {
+    expect(ENROLL_MESSAGES.notLive).toMatch(/Background noise can cause this/);
+    expect(ENROLL_MESSAGES.notLive).toMatch(/somewhere quieter/);
+    // Still says recordings aren't accepted, and gives nothing to tune one against.
+    expect(ENROLL_MESSAGES.notLive).toMatch(/Recordings and speakers aren't accepted/);
+    expect(ENROLL_MESSAGES.notLive).not.toMatch(/\d|score|threshold/i);
+  });
+
   // The backend's current wording (backend/routers/enroll.py). If it changes,
   // these fail and the key phrases need updating.
   it.each([
