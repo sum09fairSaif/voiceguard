@@ -14,17 +14,23 @@ const mockRequest = vi.mocked(requestRecoveryCode);
 const mockConfirm = vi.mocked(confirmRecoveryCode);
 
 function EnrollStandIn() {
-  const state = useLocation().state as { recovering?: boolean } | null;
-  return <p>enroll screen {state?.recovering ? "(recovering)" : ""}</p>;
+  const state = useLocation().state as { recovering?: boolean; fromSettings?: boolean } | null;
+  return (
+    <p>
+      enroll screen {state?.recovering ? "(recovering)" : ""}
+      {state?.fromSettings ? " (from settings)" : ""}
+    </p>
+  );
 }
 
-function renderPage(state?: { recoveryEnded: boolean }) {
+function renderPage(state?: { recoveryEnded: boolean }, search = "") {
   render(
-    <MemoryRouter initialEntries={[{ pathname: "/recover", state }]}>
+    <MemoryRouter initialEntries={[{ pathname: "/recover", search, state }]}>
       <Routes>
         <Route path="/recover" element={<RecoverPage />} />
         <Route path="/enroll" element={<EnrollStandIn />} />
         <Route path="/signin" element={<p>sign-in screen</p>} />
+        <Route path="/settings" element={<p>settings screen</p>} />
         <Route path="/verify" element={<p>voice check screen</p>} />
       </Routes>
     </MemoryRouter>,
@@ -40,6 +46,56 @@ beforeEach(() => {
   signInForTest();
   mockRequest.mockReset().mockResolvedValue(undefined);
   mockConfirm.mockReset().mockResolvedValue({ enroll_minutes: 30 });
+});
+
+describe("RecoverPage from Settings (#252)", () => {
+  const fromSettings = (state?: { recoveryEnded: boolean }) => renderPage(state, "?from=settings");
+
+  it("says why someone would, and goes back to Settings", async () => {
+    const user = userEvent.setup();
+    fromSettings();
+
+    expect(screen.getByText(/voice or microphone has changed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/keeps failing/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Back to the voice check" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Back to Settings" }));
+    expect(screen.getByText("settings screen")).toBeInTheDocument();
+  });
+
+  it("emails a code, then a correct one goes on to recording, as a replacement from Settings", async () => {
+    const user = userEvent.setup();
+    fromSettings();
+
+    await sendCode(user);
+    await user.type(screen.getByLabelText("Code from the email"), "123456");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(await screen.findByText("enroll screen (recovering) (from settings)")).toBeInTheDocument();
+  });
+
+  it("sends a session without a voice check to the voice check first", async () => {
+    mockRequest.mockRejectedValue(apiError(409));
+    const user = userEvent.setup();
+    fromSettings();
+
+    await user.click(screen.getByRole("button", { name: "Email me a code" }));
+
+    expect(await screen.findByText("voice check screen")).toBeInTheDocument();
+    expect(isSignedIn()).toBe(true);
+  });
+
+  it("refuses a wrong code without starting a recording", async () => {
+    mockConfirm.mockRejectedValue(apiError(400));
+    const user = userEvent.setup();
+    fromSettings();
+
+    await sendCode(user);
+    await user.type(screen.getByLabelText("Code from the email"), "000000");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(CODE_NOT_ACCEPTED);
+    expect(screen.queryByText(/enroll screen/)).not.toBeInTheDocument();
+  });
 });
 
 describe("RecoverPage", () => {

@@ -204,6 +204,16 @@ class VerifyResponse(BaseModel):
     access_token: str | None = None
 
 
+class DeleteAccountRequest(BaseModel):
+    # Typed again to delete the account (#253). Any length: a wrong one gets
+    # the same "incorrect" answer, as at sign-in.
+    password: str = Field(min_length=1)
+
+
+class AccountDeleted(BaseModel):
+    detail: str
+
+
 class MeResponse(BaseModel):
     """The account summary, for a voice-verified session only."""
 
@@ -232,6 +242,8 @@ ActivityKind = Literal[
     "voice_checks_paused",
     "password_reset_requested",
     "password_reset",
+    "recovery_code_sent",
+    "voiceprint_replaced",
 ]
 
 

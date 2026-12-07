@@ -15,3 +15,10 @@ export async function getMe(): Promise<Me> {
   const { data } = await api.get<Me>("/api/me");
   return data;
 }
+
+// Deletes the account and everything kept for it (#253). Like the summary,
+// only for a voice-verified session (403 otherwise), and the password typed
+// again (400 if wrong, 423 after too many). Ends every session.
+export async function deleteAccount(password: string): Promise<void> {
+  await api.delete("/api/account", { data: { password } });
+}
