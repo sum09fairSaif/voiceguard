@@ -56,7 +56,9 @@ def count_request(
     # at the same moment can't all slip under the limit.
     counter = rate_limits.find_one_and_update(
         {"_id": f"{action}:{user_id}:{window_start}"},
-        {"$inc": {"count": 1}, "$setOnInsert": {"expires_at": window_end}},
+        # "keyed" marks a counter made since #270, so the one-off clean-up
+        # of plain-hash ones (scripts/clear_address_counters.py) keeps it.
+        {"$inc": {"count": 1}, "$setOnInsert": {"expires_at": window_end, "keyed": True}},
         upsert=True,
         return_document=ReturnDocument.AFTER,
     )
