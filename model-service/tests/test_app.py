@@ -329,6 +329,10 @@ class FakeDeviceModel:
         self.moves = []
         self.ran_on = []
 
+    @property
+    def mods(self):  # the speaker model's modules: here, the model itself
+        return self
+
     def to(self, device):
         self.moves.append(device)
         self.device = device
@@ -388,14 +392,17 @@ def test_a_gpu_check_and_a_cpu_fallback_at_the_same_time_both_finish(monkeypatch
 
 def startup(monkeypatch, zerogpu, fail_on=None):
     """Run the real load_models() with stand-in models; returns the devices
-    the speaker model was loaded on, in order."""
+    the speaker model was loaded on (always only the CPU)."""
     loaded = []
 
-    def load_speaker_model(device):
-        loaded.append(device)
-        if device == fail_on:
+    def load_speaker_model():
+        loaded.append("cpu")
+        return FakeDeviceModel("cpu")
+
+    def copy_speaker_model(model, device):
+        if f"speaker-{device}" == fail_on:
             raise RuntimeError("CUDA error")
-        return FakeDeviceModel(device)
+        return real_copy_speaker_model(model, device)
 
     def add_device(device):
         if f"liveness-{device}" == fail_on:
@@ -403,6 +410,8 @@ def startup(monkeypatch, zerogpu, fail_on=None):
         real_add_device(device)
 
     real_add_device = service.liveness.add_device
+    real_copy_speaker_model = service.copy_speaker_model
+    monkeypatch.setattr(service, "copy_speaker_model", copy_speaker_model)
     monkeypatch.setattr(service, "spaces", object() if zerogpu else None)
     monkeypatch.setattr(service, "load_speaker_model", load_speaker_model)
     monkeypatch.setattr(service, "_models", {})
@@ -415,8 +424,10 @@ def startup(monkeypatch, zerogpu, fail_on=None):
 
 def test_on_zerogpu_startup_places_a_copy_of_each_model_on_the_gpu(monkeypatch):
     # As ZeroGPU's docs ask: on "cuda" at startup, never made inside the
-    # GPU call, and the CPU's copies stay on the CPU.
-    assert startup(monkeypatch, zerogpu=True) == ["cpu", "cuda"]
+    # GPU call, and the CPU's copies stay on the CPU. The speaker model is
+    # loaded once, on the CPU, and copied: loading it onto "cuda" calls
+    # torch.cuda.set_device(), which failed the Space's startup.
+    assert startup(monkeypatch, zerogpu=True) == ["cpu"]
 
     for models in (service._models, service.liveness._models):
         assert set(models) == {"cpu", "cuda"}
@@ -430,7 +441,7 @@ def test_without_zerogpu_startup_loads_the_models_on_the_cpu_only(monkeypatch):
     assert set(service._models) == set(service.liveness._models) == {"cpu"}
 
 
-@pytest.mark.parametrize("fail_on", ["cuda", "liveness-cuda"])
+@pytest.mark.parametrize("fail_on", ["speaker-cuda", "liveness-cuda"])
 def test_if_the_gpu_copies_cant_be_placed_the_service_still_starts_on_the_cpu(monkeypatch, caplog, fail_on):
     startup(monkeypatch, zerogpu=True, fail_on=fail_on)
 
