@@ -15,6 +15,7 @@ it is decoded, then is deleted.
 
 import base64
 import binascii
+import copy
 import logging
 import os
 import secrets
@@ -79,7 +80,7 @@ def load_models() -> Models:
     """Load both models on the CPU and, on ZeroGPU, on the GPU too. Every
     copy is made here, before any check runs."""
     _models.clear()
-    _models["cpu"] = load_speaker_model("cpu")
+    _models["cpu"] = load_speaker_model()
     liveness.load_model()
     if spaces is not None:
         # The Space takes two checks at once, so one can be on the GPU while
@@ -88,7 +89,7 @@ def load_models() -> Models:
         # be placed on "cuda" here at startup; placing them inside the GPU
         # call is much slower (huggingface.co/docs/hub/spaces-zerogpu).
         try:
-            _models["cuda"] = load_speaker_model("cuda")
+            _models["cuda"] = copy_speaker_model(_models["cpu"], "cuda")
             liveness.add_device("cuda")
         except Exception:
             # Still answer, on the CPU only, rather than fail to start.
@@ -98,8 +99,8 @@ def load_models() -> Models:
     return run_models
 
 
-def load_speaker_model(device: str):
-    """The speaker model, on `device`. Downloaded the first time, then read
+def load_speaker_model():
+    """The speaker model, on the CPU. Downloaded the first time, then read
     from MODEL_DIR."""
     # Imported here so tests can run without PyTorch installed.
     from speechbrain.inference.speaker import EncoderClassifier
@@ -108,13 +109,24 @@ def load_speaker_model(device: str):
     model = EncoderClassifier.from_hparams(
         source=MODEL_SOURCE,
         savedir=MODEL_DIR,
-        run_opts={"device": device},
+        run_opts={"device": "cpu"},
         # Copy rather than symlink the downloaded files: Windows only allows
         # symlinks for admins, and this keeps local runs working there.
         local_strategy=LocalStrategy.COPY,
     )
     model.eval()
     return model
+
+
+def copy_speaker_model(model, device: str):
+    """A copy of the speaker model on `device`; `model` stays where it is.
+    Copied and moved rather than loaded onto `device`: loading onto "cuda"
+    makes SpeechBrain call torch.cuda.set_device(), which ZeroGPU's CUDA
+    emulation doesn't catch, so the Space couldn't place it at startup."""
+    gpu = copy.deepcopy(model)
+    gpu.mods.to(device)
+    gpu.device = device  # where encode_batch sends the recording
+    return gpu
 
 
 def _embed(samples: np.ndarray, device: str) -> list[float]:
