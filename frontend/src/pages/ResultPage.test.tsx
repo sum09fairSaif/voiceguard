@@ -6,6 +6,7 @@ import { logOut } from "../api/auth";
 import { isSignedIn } from "../api/session";
 import { signInForTest } from "../test/session";
 import type { VerifyResult } from "../api/verify";
+import { NOT_VERIFIED } from "../utils/resultWording";
 import { ResultPage } from "./ResultPage";
 
 vi.mock("../api/auth", async (importOriginal) => ({
@@ -173,7 +174,7 @@ describe("Result page", () => {
     });
 
     expect(screen.getByRole("heading", { name: "That didn’t match." })).toBeInTheDocument();
-    expect(screen.getByText("We couldn’t verify you this time. Please try again.")).toBeInTheDocument();
+    expect(screen.getByText(NOT_VERIFIED)).toBeInTheDocument();
     expect(screen.getByText("2 attempts left.")).toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Checks" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /try again/i })).toBeInTheDocument();

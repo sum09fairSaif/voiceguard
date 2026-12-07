@@ -5,7 +5,7 @@ import { describeEnrollError, getEnrollment, type Enrollment } from "../../api/e
 import { endSession } from "../../api/session";
 import { SignedInHeader } from "../../components/SignedInHeader";
 import { Page } from "../../components/Page";
-import type { RecoveringState } from "../RecoverPage";
+import { REPLACE_VOICE_ID, type RecoveringState } from "../RecoverPage";
 import { EnrollClosed } from "./EnrollClosed";
 import { EnrollDone } from "./EnrollDone";
 import { EnrollIntro } from "./EnrollIntro";
@@ -19,7 +19,8 @@ type Step = "loading" | "intro" | "record" | "done" | "closed";
 // enrolled → done.
 export function EnrollPage() {
   const navigate = useNavigate();
-  const cameFromRecover = (useLocation().state as RecoveringState | null)?.recovering === true;
+  const arrived = useLocation().state as RecoveringState | null;
+  const cameFromRecover = arrived?.recovering === true;
   const [replaced, setReplaced] = useState(false);
   const [step, setStep] = useState<Step>("loading");
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
@@ -96,7 +97,8 @@ export function EnrollPage() {
           replacing={recovering}
           onRecoveryEnded={() => {
             const state: RecoveringState = { recoveryEnded: true };
-            navigate("/recover", { replace: true, state });
+            // Back to where it started, Settings wording included (#252).
+            navigate(arrived?.fromSettings ? REPLACE_VOICE_ID : "/recover", { replace: true, state });
           }}
         />
       )}

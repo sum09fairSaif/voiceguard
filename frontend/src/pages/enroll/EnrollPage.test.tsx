@@ -31,11 +31,17 @@ function status(accepted: number, prompt = `amber lantern river ${accepted}`): E
 }
 
 function RecoverStandIn() {
-  const state = useLocation().state as { recoveryEnded?: boolean } | null;
-  return <p>recover screen {state?.recoveryEnded ? "(time ran out)" : ""}</p>;
+  const location = useLocation();
+  const state = location.state as { recoveryEnded?: boolean } | null;
+  return (
+    <p>
+      recover screen {state?.recoveryEnded ? "(time ran out)" : ""}
+      {location.search}
+    </p>
+  );
 }
 
-function renderPage(state?: { recovering: boolean }) {
+function renderPage(state?: { recovering: boolean; fromSettings?: boolean }) {
   render(
     <MemoryRouter initialEntries={[{ pathname: "/enroll", state }]}>
       <Routes>
@@ -206,6 +212,19 @@ describe("EnrollPage: recording samples", () => {
 
     expect(await screen.findByText("recover screen (time ran out)")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "One voice. All yours." })).not.toBeInTheDocument();
+  });
+
+  it("when time runs out on a replacement from Settings, goes back to the Settings version (#252)", async () => {
+    mockGet.mockResolvedValue({ ...status(2), replacing: true });
+    mockAdd.mockRejectedValue(apiError(409));
+    renderPage({ recovering: true, fromSettings: true });
+    const user = userEvent.setup();
+    await screen.findByText(/sample 3 of 3/i);
+
+    await record(user);
+    await user.click(screen.getByRole("button", { name: /save sample/i }));
+
+    expect(await screen.findByText("recover screen (time ran out)?from=settings")).toBeInTheDocument();
   });
 
   it("opening it from recovery with a Voice ID already in place shows the usual done screen", async () => {

@@ -7,13 +7,15 @@ import { PageHeading } from "../components/PageHeading";
 import { TabBar } from "../components/TabBar";
 import { useMe } from "../hooks/useMe";
 import { useSignOut } from "../hooks/useSignOut";
+import { REPLACE_VOICE_ID } from "./RecoverPage";
 import styles from "./SettingsPage.module.css";
 
 const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 // Settings, from Figma 19:545. Only what the server supports today: the
-// design's "Manage Voice ID", "Voice sign in" and "Security notifications"
-// come when they have something behind them. "Change password" uses the
+// design's "Voice sign in" and "Security notifications" come when they have
+// something behind them. "Replace Voice ID" (the design's "Manage Voice ID",
+// #252) records a new one after an emailed code. "Change password" uses the
 // emailed reset link, which also signs the account out everywhere. "Delete
 // account" (#253) confirms with the password on its own screen.
 export function SettingsPage() {
@@ -73,6 +75,16 @@ export function SettingsPage() {
                   {me.enrolled_at ? `Set up ${DAY.format(new Date(me.enrolled_at))}` : "Not set up"}
                 </span>
               </li>
+              {me.enrolled_at && (
+                <li className={styles.row}>
+                  {/* Only a voice-verified session gets this far (the account
+                      summary answers 403 to a password alone). */}
+                  <Link to={REPLACE_VOICE_ID} className={styles.rowLink}>
+                    <span>Replace Voice ID</span>
+                    <img src={rowArrow} alt="" width={11.12} height={8.29} />
+                  </Link>
+                </li>
+              )}
               <li className={styles.row}>
                 <Link to="/forgot-password" className={styles.rowLink}>
                   <span>Change password</span>

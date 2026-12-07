@@ -71,14 +71,17 @@ def _hash(user_id: str, code: str) -> str:
     return hmac.new(config.JWT_SECRET.encode(), message, hashlib.sha256).hexdigest()
 
 
-def issue_code(codes: Collection, user_id: str, now: datetime | None = None) -> str:
+def issue_code(codes: Collection, user_id: str, now: datetime | None = None, *, bound: dict | None = None) -> str:
     """Make a new code for the account, replacing any earlier one. Returns
-    the code, to be emailed; only its hash is kept."""
+    the code, to be emailed; only its hash is kept. `bound`: fields kept with
+    the code that check_code must be given again for it to work (e.g. which
+    session asked for it)."""
     now = now or datetime.now(UTC)
     code = f"{secrets.randbelow(10**CODE_DIGITS):0{CODE_DIGITS}d}"
     codes.replace_one(
         {"_id": user_id},
         {
+            **(bound or {}),
             "code_hash": _hash(user_id, code),
             "tries": 0,
             "expires_at": now + timedelta(minutes=config.EMAIL_CODE_MINUTES),
@@ -88,13 +91,22 @@ def issue_code(codes: Collection, user_id: str, now: datetime | None = None) -> 
     return code
 
 
-def check_code(codes: Collection, user_id: str, code: str, now: datetime | None = None) -> str:
-    """CONFIRMED (and the code is used up), WRONG, or NO_CODE."""
+def check_code(
+    codes: Collection, user_id: str, code: str, now: datetime | None = None, *, bound: dict | None = None
+) -> str:
+    """CONFIRMED (and the code is used up), WRONG, or NO_CODE. A code issued
+    with `bound` fields is NO_CODE unless the same ones are given here; such
+    a try isn't counted, so it can't use up the code meant for someone else."""
     now = now or datetime.now(UTC)
     # Count the try first, in one step, so many guesses sent at the same
     # moment can't all slip under the limit.
     record = codes.find_one_and_update(
-        {"_id": user_id, "expires_at": {"$gt": now}, "tries": {"$lt": config.EMAIL_CODE_MAX_TRIES}},
+        {
+            **(bound or {}),
+            "_id": user_id,
+            "expires_at": {"$gt": now},
+            "tries": {"$lt": config.EMAIL_CODE_MAX_TRIES},
+        },
         {"$inc": {"tries": 1}},
         return_document=ReturnDocument.AFTER,
     )
