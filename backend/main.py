@@ -9,6 +9,7 @@ from pymongo.errors import PyMongoError
 
 import config
 import switches
+from audit import track
 from body_limit import BodyLimitMiddleware
 from email_sender import EmailUnavailable
 from identity_check import IdentityUnavailable
@@ -169,6 +170,14 @@ def budget_used_up(request: Request, exc: BudgetUsedUp) -> JSONResponse:
 
 @app.exception_handler(RateLimited)
 def rate_limited(request: Request, exc: RateLimited) -> JSONResponse:
+    # A security event, so the dashboard shows someone hammering the API
+    # (#251): which limit, and the account's stand-in when the limit counts
+    # by account. Never the address. track() never raises.
+    # Once per limit and window, on the first refused request: recording
+    # every one would let a flood grow the database and fill the PostHog
+    # queue, pushing out the events that matter.
+    if exc.first_hit:
+        track("rate_limited", exc.account, reason=exc.action)
     minutes = math.ceil(exc.retry_after / 60)
     wait = "1 minute" if minutes == 1 else f"{minutes} minutes"
     return JSONResponse(

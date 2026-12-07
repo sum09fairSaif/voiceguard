@@ -93,7 +93,14 @@ def send_recovery_code(
     why = _why_allowed(claims, voice_failures, user_id)
     if why is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PAUSED)
-    count_request(rate_limits, "recovery_code", user_id, config.EMAIL_CODE_SEND_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS)
+    count_request(
+        rate_limits,
+        "recovery_code",
+        user_id,
+        config.EMAIL_CODE_SEND_LIMIT,
+        config.RATE_LIMIT_WINDOW_SECONDS,
+        account=user_id,
+    )
     user = users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
     subject, text = code_email(issue_code(codes, user_id, bound=_binding(claims, why)), chosen=why == "settings")
     # Sent now, not in the background: the person is signed in, so there's
