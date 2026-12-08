@@ -301,6 +301,10 @@ def track(event: str, user_id: str | None = None, reason: str | None = None, det
     except Exception as exc:  # noqa: BLE001  recording must never fail the request
         logger.warning("audit_not_recorded where=database event=%s reason=%s", event, type(exc).__name__)
         saved = False
+        # Imported here: analytics builds on this module.
+        import analytics
+
+        analytics.record("health_warning", kind="audit_not_saved", name=event)
     if config.POSTHOG_API_KEY:
         try:
             _enqueue(event, user, reason, clean_fields(details, DETAILS.get(event, frozenset())))

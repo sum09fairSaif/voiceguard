@@ -20,6 +20,7 @@ from functools import partial
 
 import httpx
 
+import analytics
 import config
 
 RESEND_URL = "https://api.resend.com/emails"
@@ -48,12 +49,15 @@ def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purp
             )
     except httpx.HTTPError as exc:
         # The type only: the error's text could carry the request.
+        analytics.record("email_not_sent", purpose=purpose, reason="unreachable")
         raise EmailUnavailable(f"The email provider can't be reached: {type(exc).__name__}.") from exc
     if response.status_code >= 400:
+        analytics.record("email_not_sent", purpose=purpose, reason=f"refused_{response.status_code}")
         raise EmailUnavailable(
             f"The email provider refused the email: status={response.status_code} error={_field(response, 'name')}."
         )
     logger.info("email_sent purpose=%s id=%s", purpose, _field(response, "id"))
+    analytics.record("email_sent", purpose=purpose)
 
 
 def _field(response: httpx.Response, key: str) -> str:

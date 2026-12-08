@@ -26,6 +26,7 @@ from pymongo import ReturnDocument
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
+import analytics
 import config
 from audit import track
 from db import get_switches_collection
@@ -81,6 +82,7 @@ def is_on(name: str, store: Callable[[], Collection], now: float | None = None) 
     except (PyMongoError, config.NotConfigured) as exc:
         on = cached[0] if cached else True
         logger.warning("switch_unreadable name=%s reason=%s keeping=%s", name, type(exc).__name__, on)
+        analytics.record("health_warning", kind="switch_unreadable", name=name)
     _cache[name] = (on, now)
     return on
 

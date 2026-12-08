@@ -133,3 +133,155 @@ def test_a_speech_to_text_call_is_sent_without_the_words(sent, purpose):
     assert event == "speech_to_text_call" and user == hashed("u1")
     assert fields["outcome"] == "ok" and fields["format"] == "webm" and fields["purpose"] == purpose
     assert "the secret passage" not in str(sent)
+
+
+# --- Outages, emails and health warnings -------------------------------------
+
+
+def _fields(sent, event):
+    return [fields for name, _user, _reason, fields in sent if name == event]
+
+
+def test_an_outage_says_which_part_and_route_never_the_address(sent, client, monkeypatch):
+    # Signup needs the database; a broken one answers 503 through main.py.
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from db import get_users_collection
+    from main import app
+
+    class Down:
+        def __getattr__(self, name):
+            def fail(*args, **kwargs):
+                raise ServerSelectionTimeoutError("down")
+
+            return fail
+
+    app.dependency_overrides[get_users_collection] = lambda: Down()
+    try:
+        response = client.post(
+            "/api/auth/login?who=sam@example.com", json={"email": "sam@example.com", "password": "x" * 12}
+        )
+    finally:
+        app.dependency_overrides.pop(get_users_collection, None)
+
+    assert response.status_code == 503
+    assert _fields(sent, "service_unavailable") == [{"part": "database", "route": "/api/auth/login"}]
+    assert "sam@example.com" not in str(sent)
+
+
+@pytest.mark.parametrize(
+    ("handler", "exc", "part"),
+    [
+        ("voice_check_unavailable", "TranscriptionUnavailable", "speech_to_text"),
+        ("voice_check_unavailable", "IdentityUnavailable", "model_service"),
+        ("email_unavailable", "EmailUnavailable", "email"),
+        ("not_configured", "NotConfigured", "config"),
+        ("budget_used_up", "BudgetUsedUp", "budget"),
+    ],
+)
+def test_each_kind_of_outage_names_its_part(sent, handler, exc, part):
+    from starlette.requests import Request
+
+    import main
+    from email_sender import EmailUnavailable
+    from identity_check import IdentityUnavailable
+    from transcription import TranscriptionUnavailable
+    from transcription_budget import BudgetUsedUp
+
+    errors = {
+        "TranscriptionUnavailable": lambda: TranscriptionUnavailable("down", "-"),
+        "IdentityUnavailable": lambda: IdentityUnavailable("down"),
+        "EmailUnavailable": lambda: EmailUnavailable("down"),
+        "NotConfigured": lambda: config.NotConfigured("X is not set"),
+        "BudgetUsedUp": lambda: BudgetUsedUp(60),
+    }
+    request = Request({"type": "http", "method": "POST", "path": "/api/verify", "headers": []})
+
+    assert getattr(main, handler)(request, errors[exc]()).status_code == 503
+
+    # No route matched in this hand-made request, so it's "unknown".
+    assert _fields(sent, "service_unavailable") == [{"part": part, "route": "unknown"}]
+
+
+def test_a_sent_email_says_only_what_it_was_for(sent, monkeypatch):
+    import httpx
+
+    import email_sender
+
+    real_client = httpx.Client
+    answer = httpx.Response(200, json={"id": "abc"})
+    monkeypatch.setattr(
+        email_sender.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(lambda r: answer), **kw)
+    )
+
+    email_sender.send_email("key", "from@example.com", "sam@example.com", "Subject", "Code 123456", "password_reset")
+
+    assert _fields(sent, "email_sent") == [{"purpose": "password_reset"}]
+    assert "sam@example.com" not in str(sent) and "123456" not in str(sent)
+
+
+@pytest.mark.parametrize(("problem", "reason"), [("refused", "refused_422"), ("unreachable", "unreachable")])
+def test_an_email_not_sent_says_why(sent, monkeypatch, problem, reason):
+    import httpx
+
+    import email_sender
+
+    def provider(request):
+        if problem == "unreachable":
+            raise httpx.ConnectTimeout("timed out")
+        return httpx.Response(422, json={"name": "validation_error"})
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        email_sender.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(provider), **kw)
+    )
+
+    with pytest.raises(email_sender.EmailUnavailable):
+        email_sender.send_email("key", "from@example.com", "sam@example.com", "S", "T", "voice_recovery")
+
+    assert _fields(sent, "email_not_sent") == [{"purpose": "voice_recovery", "reason": reason}]
+
+
+def test_an_unreadable_switch_is_a_health_warning(sent):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from switches import is_on
+
+    class Unreachable:
+        def find_one(self, *args, **kwargs):
+            raise ServerSelectionTimeoutError("database unreachable")
+
+    is_on("enrollment", lambda: Unreachable(), now=10_000.0)
+
+    assert _fields(sent, "health_warning") == [{"kind": "switch_unreadable", "name": "enrollment"}]
+
+
+def test_a_missing_client_address_is_a_health_warning_once(sent, monkeypatch):
+    from starlette.requests import Request
+
+    import client_address
+
+    monkeypatch.setattr(client_address, "_warned_missing", False)
+    monkeypatch.setattr(config, "CLIENT_IP_SOURCE", "cf-connecting-ip")
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "client": ("10.0.0.9", 1)})
+
+    client_address.client_address(request)
+    client_address.client_address(request)
+
+    assert _fields(sent, "health_warning") == [{"kind": "client_address_missing"}]
+
+
+def test_a_security_event_missing_our_database_is_a_health_warning(sent, monkeypatch):
+    class Unreachable:
+        def insert_one(self, *args, **kwargs):
+            from pymongo.errors import ServerSelectionTimeoutError
+
+            raise ServerSelectionTimeoutError("down")
+
+    monkeypatch.setattr(audit, "_collection", lambda: Unreachable())
+
+    audit.track("login_failed", "u1", reason="wrong_password")
+
+    assert _fields(sent, "health_warning") == [{"kind": "audit_not_saved", "name": "login_failed"}]
+    # The event itself still goes to PostHog.
+    assert _fields(sent, "login_failed") == [{}]

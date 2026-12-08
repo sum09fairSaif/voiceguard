@@ -27,17 +27,20 @@ FIELDS: dict[str, frozenset[str]] = {
     # purpose: verify or enroll.
     "model_service_call": frozenset({"outcome", "seconds", "purpose"}),
     # A request answered 503 because a part of the system wasn't available.
-    # part: speech_to_text, model_service, email, budget or config; route: the
-    # path template, never the address with ids in it.
+    # part: database, speech_to_text, model_service, email, budget or config;
+    # route: the path template, never the address with ids in it. (A pause
+    # switch's 503 isn't one: switch_paused is already a security event.)
     "service_unavailable": frozenset({"part", "route"}),
-    # An email handed to the provider, or not. purpose: confirmation_code,
-    # account_exists, reset_link, recovery_code, voiceprint_replaced or
-    # account_deleted; reason (not sent): the error's class or not_configured.
+    # An email handed to the provider, or not. purpose: email_verification,
+    # account_exists, password_reset, voice_recovery, voice_replaced or
+    # account_deleted; reason (not sent): unreachable, or refused_<status>.
+    # Never the address, subject or text.
     "email_sent": frozenset({"purpose"}),
     "email_not_sent": frozenset({"purpose", "reason"}),
     # Something the team should look at, though requests still work.
-    # kind: switch_unreadable, client_address_missing or audit_not_saved;
-    # name: the switch, for switch_unreadable.
+    # kind: switch_unreadable (name: the switch), client_address_missing (once
+    # per server start) or audit_not_saved (a security event missed our
+    # database; name: the event).
     "health_warning": frozenset({"kind", "name"}),
     # The server started (a deploy, a restart or a free-tier wake-up), with
     # the deployed commit.
@@ -48,6 +51,12 @@ FIELDS: dict[str, frozenset[str]] = {
     # invalid or other_site.
     "session_refused": frozenset({"reason"}),
 }
+
+
+def route_of(request) -> str:
+    """The matched route's path template, e.g. /api/verify, never the
+    address itself (which could hold ids or a query string)."""
+    return getattr(request.scope.get("route"), "path", None) or "unknown"
 
 
 def record(event: str, user_id: str | None = None, **fields) -> None:
