@@ -1,7 +1,9 @@
 # VoiceGuard backend
 
-FastAPI service: accounts, password sign-in, challenge passages, the voice
-checks (`/api/verify`) and voice enrollment. See the
+FastAPI service: accounts, password sign-in and reset, email confirmation,
+challenge passages, the voice checks (`/api/verify`), voice enrollment,
+replacing a Voice ID (`/api/recovery`), and the account itself (summary,
+activity, deletion). See the
 [main README](../README.md) for the endpoint list and how the parts fit
 together.
 
@@ -50,16 +52,33 @@ ruff check .
 - `main.py`: creates the app, CORS, and turns errors into clear responses
 - `body_limit.py` and `security_headers.py`: refuse oversized requests and add
   security headers to every response
-- `routers/`: the endpoints (`auth`, `challenge`, `verify`, `enroll`)
+- `routers/`: the endpoints (`auth`, `password_reset`, `challenge`,
+  `verify`, `enroll`, `recovery`, `account`)
 - `config.py`: every setting, read from the environment with defaults
 - `db.py`: MongoDB collections and their indexes
 - One module per check or rule: `content_check.py`, `identity_check.py`,
-  `decision.py`, `rate_limit.py`, `login_lockout.py`, `enrollment.py`,
-  `transcription_budget.py`
+  `liveness_check.py`, `decision.py`, `rate_limit.py`, `login_lockout.py`,
+  `voice_attempts.py`, `enrollment.py`, `enrollment_window.py`,
+  `transcription_budget.py`, `password_policy.py`
+- Accounts and sessions: `security.py` (tokens and passwords), `sessions.py`
+  (signing out, ending every session), `session_cookie.py`,
+  `email_verification.py`, `password_reset.py`, `recovery.py` (codes to
+  replace a Voice ID), `account_deletion.py`
+- `schemas.py`: every request and response body (Pydantic models)
+- `passages.py` (the random sentences) and `challenges.py` (single-use
+  passages with their expiry); `audio_upload.py` checks an uploaded
+  recording's type and size
+- `voiceprints.py`: encrypted voiceprints, one per account
 - `client_address.py`: which client sent a request (`CLIENT_IP_SOURCE`), for
-  per-client limits. Set `CLIENT_IP_SOURCE=peer` locally; the live default
-  reads Cloudflare's `CF-Connecting-IP`
-- `transcription.py` (OpenAI Whisper) and `embedding.py` (model service):
-  calls to outside services
+  per-client limits, kept only as a keyed hash. Set `CLIENT_IP_SOURCE=peer`
+  locally; the live default reads Cloudflare's `CF-Connecting-IP`
+- `keyed_hash.py`: keyed hashes of email addresses for lockouts and limits,
+  made with a key from `JWT_SECRET`
+- `switches.py`: the pause switches
+- `transcription.py` (OpenAI Whisper), `embedding.py` (model service) and
+  `email_sender.py` (Resend): calls to outside services
 - `audit.py`: the security event record (and the optional PostHog feed)
-- `scripts/save_voiceprint.py`: dev tool to give a test account a voiceprint
+- `scripts/`: `switch.py` (pause switches, see the
+  [runbook](../docs/runbook.md)), `clear_address_counters.py` (one-off, after
+  #270), `send_test_email.py`, and `save_voiceprint.py` (dev tool to give a
+  test account a voiceprint)

@@ -1,8 +1,11 @@
-# Liveness datasets
+# Liveness model
 
-Tools for gathering the audio used to test (and later fine-tune) the
-liveness check, story #17. Nothing here is deployed: the live check only
-needs AASIST's weights. This is for measuring how well it works.
+Tools for gathering audio, training and scoring the liveness check, story
+#17. Nothing here is deployed itself: the live check, in the
+[model service](../../model-service/README.md), only needs the trained
+weights (`liveness-xlsr-tune.pth`, see [Fine-tuned XLS-R
+model](#fine-tuned-xls-r-model)). This is for making the model and measuring
+how well it works.
 
 ## The datasets
 
