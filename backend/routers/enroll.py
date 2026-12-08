@@ -222,8 +222,10 @@ def _finish_replacing(users: Collection, voice_failures: Collection, send: Email
     track("voiceprint_replaced", user_id)
     user = users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
     if send is None or user is None:
-        logger.warning("voiceprint_replaced_notice_not_sent user=%s reason=not_configured", user_id)
-        not_sent("voice_replaced", "not_configured")
+        # Email not set up, or the account is gone (deleted meanwhile).
+        reason = "not_configured" if send is None else "no_account"
+        logger.warning("voiceprint_replaced_notice_not_sent user=%s reason=%s", user_id, reason)
+        not_sent("voice_replaced", reason)
         return
     subject, text = replaced_email()
     try:

@@ -51,6 +51,7 @@ from security import (
     claims_for,
     create_access_token,
     hash_password,
+    record_refusal,
     request_token,
 )
 from session_cookie import clear_session_cookie, set_session_cookie
@@ -414,6 +415,8 @@ def logout(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Please sign in first.")
         claims = claims_for(token, revoked)
     except HTTPException as exc:
+        # An expired, invalid or ended session (not a missing one) (#278).
+        record_refusal(exc, request)
         refused = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
         clear_session_cookie(refused)
         return refused

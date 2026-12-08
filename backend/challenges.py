@@ -56,7 +56,7 @@ def refusal_reason(challenges: Collection, attempt_id: str, user_id: str) -> str
         if not ObjectId.is_valid(attempt_id):
             return "not_found"
         challenge = challenges.find_one(
-            {"_id": ObjectId(attempt_id), "user_id": user_id}, {"used_at": 1, "replaced_at": 1}
+            {"_id": ObjectId(attempt_id), "user_id": user_id}, {"used_at": 1, "replaced_at": 1, "expires_at": 1}
         )
     except Exception:  # noqa: BLE001  the user gets their 400 either way
         return "unknown"
@@ -64,6 +64,15 @@ def refusal_reason(challenges: Collection, attempt_id: str, user_id: str) -> str
         return "not_found"
     if challenge.get("used_at"):
         return "used"
+    # Expiry before replacement: a passage that ran out, and was then
+    # replaced by a new one being asked for, was refused for running out.
+    expires_at = challenge.get("expires_at")
+    if isinstance(expires_at, datetime):
+        # MongoDB gives back times without a time zone; they're UTC.
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at <= datetime.now(UTC):
+            return "expired"
     if challenge.get("replaced_at"):
         return "replaced"
     return "expired"

@@ -39,7 +39,8 @@ def sent(monkeypatch):
     the machine."""
     captured = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: captured.append(args))
+    # True: queued, as the real queue says when it has room.
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: captured.append(args) or True)
     monkeypatch.setattr(audit, "_last_warned", {})
     monkeypatch.setattr(audit, "_burst", {})
     return captured
@@ -107,7 +108,7 @@ def test_a_field_of_the_wrong_kind_is_dropped_and_logged_by_name_only(sent, capl
     measure("email_sent", **{"purpose": "password_reset", field: value})
 
     [properties] = named(sent, "email_sent")
-    assert field not in properties or properties[field] != value
+    assert field not in properties
     assert f"analytics_field_dropped event=email_sent field={field}" in caplog.text
     assert str(value) not in caplog.text
 
@@ -163,19 +164,51 @@ def test_a_health_warning_goes_once_in_a_while_not_with_every_request(sent, monk
 def test_a_flood_of_refused_requests_cant_fill_the_queue(sent, monkeypatch):
     clock = {"now": 1000.0}
     monkeypatch.setattr(audit.time, "monotonic", lambda: clock["now"])
-    # A new path each time doesn't get around it.
+    # Neither a new path nor a new reason each time gets around it: the limit
+    # is per event, so a flood across every reason still can't fill the queue.
+    reasons = ["other_site", "invalid", "expired", "ended", "account_gone", "outdated"]
     for i in range(audit.BURST_LIMIT + 40):
-        measure("session_refused", reason="other_site", path=f"/x{i}")
-    measure("session_refused", reason="invalid", path="/api/me")
+        measure("session_refused", reason=reasons[i % len(reasons)], path=f"/x{i}")
 
-    refused = named(sent, "session_refused")
-    assert len(refused) == audit.BURST_LIMIT + 1
-    assert refused[-1]["reason"] == "invalid"
+    assert len(named(sent, "session_refused")) == audit.BURST_LIMIT
+    # Other events have their own allowance.
+    measure("service_unavailable", part="database", path="/api/me")
+    assert len(named(sent, "service_unavailable")) == 1
 
     # The next minute starts afresh.
     clock["now"] += 60
     measure("session_refused", reason="other_site", path="/api/me")
-    assert len(named(sent, "session_refused")) == audit.BURST_LIMIT + 2
+    assert len(named(sent, "session_refused")) == audit.BURST_LIMIT + 1
+
+
+def test_a_health_warning_dropped_from_a_full_queue_doesnt_silence_the_next(monkeypatch):
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit, "_last_warned", {})
+    tries = []
+    room = {"queue_has_room": False}
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: tries.append(args) or room["queue_has_room"])
+
+    measure("switch_unreadable", switch="signups", error="ServerSelectionTimeoutError")
+    room["queue_has_room"] = True
+    measure("switch_unreadable", switch="signups", error="ServerSelectionTimeoutError")
+    measure("switch_unreadable", switch="signups", error="ServerSelectionTimeoutError")
+
+    # The first was dropped, so the second still went; then it's quiet.
+    assert len(tries) == 2
+
+
+def test_a_health_warnings_error_name_doesnt_make_it_a_new_kind(sent):
+    measure("switch_unreadable", switch="signups", error="ServerSelectionTimeoutError")
+    measure("switch_unreadable", switch="signups", error="AutoReconnect")
+
+    assert len(named(sent, "switch_unreadable")) == 1
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_a_number_that_isnt_valid_json_is_dropped(sent, value):
+    track("voice_check_approved", USER_ID, details={"speech_seconds": value, "voice_passed": True})
+
+    assert named(sent, "voice_check_approved") == [{"reason": None, "voice_passed": True}]
 
 
 def test_other_events_are_never_held_back(sent):
@@ -341,6 +374,15 @@ def test_a_passage_reason_the_database_cant_give_is_unknown():
     assert refusal_reason(Unreachable(), str(ObjectId()), USER_ID) == "unknown"
 
 
+def test_a_passage_that_ran_out_and_was_then_replaced_counts_as_expired():
+    store = mongomock.MongoClient()["voiceguard_test"]["challenges_no_ttl_2"]
+    first = create_challenge(store, USER_ID)
+    store.update_one({"_id": first["_id"]}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(1)}})
+    create_challenge(store, USER_ID)  # replaces the first, already run out
+
+    assert refusal_reason(store, str(first["_id"]), USER_ID) == "expired"
+
+
 def test_a_replaced_or_unknown_passage_is_recorded_with_why(sent, voice_check, challenges):
     first = create_challenge(challenges, USER_ID)
     create_challenge(challenges, USER_ID)  # asking again cancels the first
@@ -365,6 +407,15 @@ def test_a_database_outage_is_recorded(sent, client, monkeypatch, new_account):
     assert client.post("/api/challenge", headers=signed_in()).status_code == 503
 
     assert named(sent, "service_unavailable") == [{"part": "database", "path": "/api/challenge"}]
+
+
+def test_a_paused_part_is_recorded_as_a_503_on_purpose(sent, client, monkeypatch, new_account):
+    new_account(USER_ID)
+    monkeypatch.setattr(config, "VOICE_CHECKS_ENABLED", False)
+
+    assert client.post("/api/challenge", headers=signed_in()).status_code == 503
+
+    assert named(sent, "service_unavailable") == [{"part": "paused_voice_checks", "path": "/api/challenge"}]
 
 
 def test_email_not_set_up_is_recorded_as_an_outage(sent, client, monkeypatch):
@@ -542,8 +593,31 @@ def test_a_request_from_another_site_is_recorded(sent, client):
     response = client.post("/api/auth/logout", headers={"Origin": "https://evil.example.com"})
 
     assert response.status_code == 403
-    assert named(sent, "session_refused") == [{"reason": "other_site", "path": "/api/auth/logout"}]
+    # No path: the check runs before routing, when the path is only what the
+    # client sent.
+    assert named(sent, "session_refused") == [{"reason": "other_site"}]
     assert "evil" not in str(sent)
+
+
+def test_a_path_the_client_made_up_never_reaches_posthog(sent, client):
+    # Only routes as written in the code are sent: a token pasted into a
+    # path (here, one the cross-site check refuses) stays on the server.
+    client.post("/api/eyJhbGciOiJIUzI1NiJ9.secret/logout", headers={"Origin": "https://evil.example.com"})
+
+    assert "eyJhbGciOiJIUzI1NiJ9" not in str(sent)
+
+
+def test_a_refused_session_at_sign_out_is_recorded(sent, client):
+    response = client.post("/api/auth/logout", headers={"Authorization": "Bearer not-a-token"})
+
+    assert response.status_code == 401
+    assert named(sent, "session_refused") == [{"reason": "invalid", "path": "/api/auth/logout"}]
+
+
+def test_signing_out_with_no_session_isnt_recorded(sent, client):
+    client.post("/api/auth/logout")
+
+    assert named(sent, "session_refused") == []
 
 
 def test_not_being_signed_in_at_all_isnt_recorded(sent, client):

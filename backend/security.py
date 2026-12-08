@@ -12,7 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo.collection import Collection
 
 import config
-from audit import measure
+from audit import measure, route_of
 from db import get_users_collection
 from session_cookie import token_from_cookie
 from sessions import is_revoked, revoked_sessions
@@ -165,10 +165,16 @@ def get_token_claims(
         if not account_exists(accounts(), claims["sub"]):
             raise _not_signed_in("This account no longer exists. Please sign up or sign in again.", "account_gone")
     except NotSignedIn as exc:
-        # A session that was refused, and why (#278): never the token.
-        measure("session_refused", reason=exc.reason, path=request.url.path)
+        record_refusal(exc, request)
         raise
     return claims
+
+
+def record_refusal(exc: HTTPException, request: Request) -> None:
+    """A session that was refused, and why, for the dashboard (#278): never
+    the token, and the route as written in the code, not the path sent."""
+    if isinstance(exc, NotSignedIn):
+        measure("session_refused", reason=exc.reason, path=route_of(request.scope))
 
 
 def account_exists(users: Collection, user_id: str) -> bool:

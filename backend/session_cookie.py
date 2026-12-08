@@ -86,8 +86,10 @@ class OriginCheckMiddleware:
         else:
             refused = has_cookie
         if refused:
-            # For the dashboard (#278): never the origin or the cookie.
-            measure("session_refused", reason="other_site", path=scope.get("path", "-"))
+            # For the dashboard (#278): never the origin, the cookie or the
+            # path (this runs before routing, so the path is only what the
+            # client sent, which could hold anything).
+            measure("session_refused", reason="other_site")
             await send(
                 {
                     "type": "http.response.start",

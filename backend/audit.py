@@ -23,6 +23,7 @@ score can't be passed in.
 import hashlib
 import hmac
 import logging
+import math
 import queue
 import re
 import threading
@@ -152,7 +153,8 @@ FIELD_KINDS = {
 }
 _WORD = re.compile(r"[A-Za-z0-9_./:-]{1,64}")
 # A health warning can come with every request (the database is down, say),
-# so each one, per kind and detail, goes at most this often.
+# so each one, per problem (which switch, address source or unsaved event),
+# goes at most this often.
 HEALTH_EVERY_SECONDS = 600
 HEALTH_WARNINGS = frozenset({"switch_unreadable", "client_address_missing", "audit_not_recorded"})
 _last_warned: dict[tuple, float] = {}
@@ -163,7 +165,7 @@ _last_warned_lock = threading.Lock()
 # push out the security events.
 BURST_LIMIT = 60
 BURSTY = frozenset({"session_refused", "passage_refused", "service_unavailable"})
-_burst: dict[tuple, tuple[int, int]] = {}  # kind -> (minute, count)
+_burst: dict[str, tuple[int, int]] = {}  # event -> (minute, count)
 
 # What a user sees of their own record (GET /api/activity): each event's name
 # and time, never its reason (for a voice check, that says which check
@@ -275,7 +277,9 @@ def _send_queued() -> None:
             _queue.task_done()
 
 
-def _enqueue(event: str, user: str | None, properties: dict) -> None:
+def _enqueue(event: str, user: str | None, properties: dict) -> bool:
+    """Queue one event for PostHog. False if the queue was full and it was
+    dropped."""
     global _worker, _dropped
     with _worker_lock:
         if _worker is None or not _worker.is_alive():
@@ -283,12 +287,14 @@ def _enqueue(event: str, user: str | None, properties: dict) -> None:
             _worker.start()
     try:
         _queue.put_nowait((event, user, properties))
+        return True
     except queue.Full:
         _dropped += 1
         _count_not_delivered()
         # The first drop, then every 100th, so a flood doesn't flood the log too.
         if _dropped % 100 == 1:
             logger.warning("audit_not_recorded where=posthog_queue_full event=%s dropped=%d", event, _dropped)
+        return False
 
 
 def flush(seconds: float = 3.0) -> bool:
@@ -381,12 +387,20 @@ def measure(event: str, user_id: str | None = None, /, **fields) -> None:
         if not config.POSTHOG_API_KEY:
             return
         properties = _checked(event, fields, MEASURES[event])
-        if event in HEALTH_WARNINGS and not _first_in_a_while((event, *sorted(properties.items()))):
+        # Which problem a health warning is about (the switch, the address
+        # source, the unsaved event), not its error's name, so the number of
+        # kinds stays small and known.
+        warning = (event, properties.get("switch") or properties.get("source") or properties.get("event"))
+        if event in HEALTH_WARNINGS and _warned_lately(warning):
             return
-        # Per kind, not per path: a flood could use a new path each time.
-        if event in BURSTY and not _within_burst((event, properties.get("reason"), properties.get("part"))):
+        # Per event, not per reason or path: a flood could vary either.
+        if event in BURSTY and not _within_burst(event):
             return
-        _enqueue(event, hashed(user_id), properties)
+        queued = _enqueue(event, hashed(user_id), properties)
+        # Only once it's really queued: a warning dropped from a full queue
+        # mustn't keep the next one quiet for 10 minutes.
+        if queued and event in HEALTH_WARNINGS:
+            _mark_warned(warning)
     except Exception as exc:  # noqa: BLE001  recording must never fail the request
         _count_not_delivered()
         logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)
@@ -414,29 +428,38 @@ def _right_kind(kind: str | None, value: object) -> bool:
     if kind == "count":
         return isinstance(value, int) and not isinstance(value, bool) and value >= 0
     if kind == "measure":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        # NaN and infinity aren't valid JSON: PostHog would refuse the event.
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
     if kind == "word":
         return isinstance(value, str) and _WORD.fullmatch(value) is not None
     return False
 
 
-def _within_burst(key: tuple) -> bool:
+def route_of(scope: dict) -> str:
+    """The route a request matched, as written in the code ("/api/verify"),
+    never the path the client sent, which could hold anything, a token
+    included. "unmatched" before routing or for an unknown path."""
+    return getattr(scope.get("route"), "path", None) or "unmatched"
+
+
+def _within_burst(event: str) -> bool:
     minute = int(time.monotonic() // 60)
     with _last_warned_lock:
-        seen_minute, count = _burst.get(key, (minute, 0))
+        seen_minute, count = _burst.get(event, (minute, 0))
         if seen_minute != minute:
             count = 0
         if count >= BURST_LIMIT:
             return False
-        _burst[key] = (minute, count + 1)
+        _burst[event] = (minute, count + 1)
         return True
 
 
-def _first_in_a_while(key: tuple) -> bool:
-    now = time.monotonic()
+def _warned_lately(key: tuple) -> bool:
     with _last_warned_lock:
         last = _last_warned.get(key)
-        if last is not None and now - last < HEALTH_EVERY_SECONDS:
-            return False
-        _last_warned[key] = now
-        return True
+    return last is not None and time.monotonic() - last < HEALTH_EVERY_SECONDS
+
+
+def _mark_warned(key: tuple) -> None:
+    with _last_warned_lock:
+        _last_warned[key] = time.monotonic()

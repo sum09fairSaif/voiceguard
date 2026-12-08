@@ -91,7 +91,8 @@ Recordings are never stored; voiceprints are stored encrypted.
 analytics service events about how it is running: each speech-to-text and
 model-service call (what it was for, ok / unreadable / unavailable, and how
 long it took), each 503 and which part was down (speech-to-text, the voice
-model, email, the speech-to-text budget, a missing setting, the database),
+model, email, the speech-to-text budget, a missing setting, the database, or a
+part paused on purpose),
 each email sent or not sent (what it was for and why not), health warnings
 (a pause switch unreadable, client addresses missing, a security event not
 saved; each at most once every 10 minutes), a passage refused (expired, used,
@@ -105,7 +106,8 @@ audio, so a replay that fails both the words and liveness shows as both.
 These go to the analytics service only, never to the database copy or the
 Activity screen. Each event takes only listed fields, each a yes/no, a number
 or a short code word (checked as it's sent, so an email address, a sentence
-or a token can't pass), and never a score or a transcript; the user is the
+or a token can't pass), never a score or a transcript, and only the route as
+written in the code, never the path the client sent; the user is the
 same keyed stand-in id. Recording never waits on the network or fails a
 request (`audit.measure`, `test_operational_events.py`).
 

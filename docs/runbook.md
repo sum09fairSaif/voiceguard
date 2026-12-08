@@ -38,7 +38,7 @@ Who is watching, and when, is in the team's own rota (not in this repo).
 
   | Event | Means |
   |---|---|
-  | `service_unavailable` | A user got a 503; `part` says what was down (speech_to_text, voice_model, email, transcription_budget, not_configured, database) |
+  | `service_unavailable` | A user got a 503; `part` says what was down (speech_to_text, voice_model, email, transcription_budget, not_configured, database; paused_<switch> for a pause on purpose) |
   | `speech_to_text_call` / `model_service_call` | One call each: `outcome` (ok, unreadable, unavailable) and `duration_ms`; slow or failing calls show here first |
   | `email_not_sent` | An email didn't go: `purpose`, and `reason` (unreachable, refused_<status>, not_configured) |
   | `switch_unreadable`, `client_address_missing`, `audit_not_recorded` | Health warnings, at most once every 10 minutes each |

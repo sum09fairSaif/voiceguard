@@ -11,7 +11,7 @@ from pymongo.errors import PyMongoError
 
 import config
 import switches
-from audit import measure, track
+from audit import measure, route_of, track
 from body_limit import BodyLimitMiddleware
 from email_sender import EmailUnavailable
 from identity_check import IdentityUnavailable
@@ -64,8 +64,10 @@ app = VoiceGuardAPI(
 
 
 def _outage(request: Request, part: str) -> None:
-    """Record a 503 the user saw, and which part was down (#278)."""
-    measure("service_unavailable", part=part, path=request.url.path)
+    """Record a 503 the user saw, and which part was down (#278). The route
+    as written in the code, never the path the client sent."""
+    measure("service_unavailable", part=part, path=route_of(request.scope))
+
 
 # Refuses oversized request bodies before anything reads them. Added before
 # CORS so CORS wraps it: the frontend can read the 413 like any other error.
@@ -176,6 +178,8 @@ def voice_locked_out(request: Request, exc: VoiceLockedOut) -> JSONResponse:
 @app.exception_handler(switches.Paused)
 def paused(request: Request, exc: switches.Paused) -> JSONResponse:
     # "paused" names the switch, so the frontend can say it in its own words.
+    # On the dashboard too: a 503 on purpose, told apart from an outage.
+    _outage(request, f"paused_{exc.name}")
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": switches.PAUSED_MESSAGES[exc.name], "paused": exc.name},
