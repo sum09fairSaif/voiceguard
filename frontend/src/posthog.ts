@@ -12,9 +12,14 @@ export const EVENT_FIELDS = {
   voice_id_sample_saved: ['samples_accepted', 'samples_required'],
   voice_id_enrollment_restarted: [],
   voice_id_enrollment_completed: [],
-  voice_verification_submitted: [],
+  // Whole seconds recorded, as the screen counted them (#278).
+  voice_verification_submitted: ['recording_seconds'],
   // The per-check outcomes are null unless the server is set to show them (#112).
   voice_verification_completed: ['decision', 'identity', 'liveness', 'content_passed'],
+  // Why the microphone couldn't record: one of RECORDER_MESSAGES' names (#278).
+  microphone_problem: ['kind'],
+  // The result screen's button: home, retry or done (#278).
+  result_action: ['action'],
 } as const satisfies Record<string, readonly string[]>
 
 export type AnalyticsEvent = keyof typeof EVENT_FIELDS

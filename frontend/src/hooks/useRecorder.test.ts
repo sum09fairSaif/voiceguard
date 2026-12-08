@@ -1,11 +1,15 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeMediaRecorder, installFakeMicrophone, removeFakeMicrophone } from "../test/fakeMicrophone";
+import { track } from "../posthog";
 import { RECORDER_MESSAGES, useRecorder } from "./useRecorder";
+
+vi.mock("../posthog", () => ({ track: vi.fn() }));
 
 let microphone: ReturnType<typeof installFakeMicrophone>;
 
 beforeEach(() => {
+  vi.mocked(track).mockClear();
   vi.useFakeTimers();
   microphone = installFakeMicrophone();
 });
@@ -85,6 +89,41 @@ describe("useRecorder", () => {
     expect(result.current.status).toBe("error");
     expect(result.current.error).toBe(message);
     expect(FakeMediaRecorder.instances).toHaveLength(0);
+  });
+
+  it.each([
+    ["NotAllowedError", "denied"],
+    ["NotFoundError", "noMicrophone"],
+    ["NotReadableError", "busy"],
+    ["AbortError", "failed"],
+  ])("counts a microphone %s by its name only (#278)", async (name, kind) => {
+    microphone.getUserMedia.mockRejectedValue(new DOMException("details that stay here", name));
+    const { result } = renderHook(() => useRecorder());
+    await startRecording(result);
+
+    expect(vi.mocked(track)).toHaveBeenCalledExactlyOnceWith("microphone_problem", { kind });
+  });
+
+  it("counts a browser that can't record, and an empty clip (#278)", async () => {
+    removeFakeMicrophone();
+    const { result } = renderHook(() => useRecorder());
+    await startRecording(result);
+    expect(vi.mocked(track)).toHaveBeenLastCalledWith("microphone_problem", { kind: "unsupported" });
+
+    microphone = installFakeMicrophone();
+    FakeMediaRecorder.clip = new Blob([], { type: "audio/webm" });
+    await startRecording(result);
+    act(() => result.current.stop());
+    expect(vi.mocked(track)).toHaveBeenLastCalledWith("microphone_problem", { kind: "empty" });
+  });
+
+  it("counts nothing when recording works", async () => {
+    const { result } = renderHook(() => useRecorder());
+    await startRecording(result);
+    act(() => vi.advanceTimersByTime(2000));
+    act(() => result.current.stop());
+
+    expect(vi.mocked(track)).not.toHaveBeenCalled();
   });
 
   it("explains a browser or page that can't record", async () => {

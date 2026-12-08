@@ -5,6 +5,7 @@ import { useSignOut } from "../hooks/useSignOut";
 import { Page } from "../components/Page";
 import { ResultView } from "../components/ResultView";
 import { describeResult } from "../utils/resultWording";
+import { track } from "../posthog";
 
 export function ResultPage() {
   const navigate = useNavigate();
@@ -18,6 +19,7 @@ export function ResultPage() {
   const view = describeResult(result);
 
   function handleAction() {
+    track("result_action", { action: view.action });
     if (view.action === "home") {
       // The approved check swapped in the voice-verified cookie; the account
       // page asks the server, which decides.
