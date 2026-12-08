@@ -73,7 +73,13 @@ as soon as the voiceprint is built or the checks have run.
   account deletions, sign-outs, rate-limit hits and pause-switch changes are
   recorded for 30 days without personal data (user ids hashed with a server
   key, no emails, addresses or scores), and also sent to PostHog when
-  `POSTHOG_API_KEY` is set. An outside monitor (UptimeRobot)
+  `POSTHOG_API_KEY` is set. With that key, the API also sends PostHog
+  operational events (#278): each speech-to-text and model-service call's
+  outcome and duration, outages (503s) and which part was down, emails sent
+  or not sent, health warnings, refused sessions and passages, each start
+  with the deployed commit, and, for each voice check, whether each of the
+  three checks passed and the recording's format, size and quality. PostHog
+  only, never scores or anything personal. An outside monitor (UptimeRobot)
   checks `/health` every 5 minutes and emails an alert when it stops
   answering; a scheduled GitHub check also opens an "API is down" issue (see
   the [runbook](docs/runbook.md)).

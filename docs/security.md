@@ -87,6 +87,28 @@ Recordings are never stored; voiceprints are stored encrypted.
 | AU-9 Protection of audit information | Records can only hold a fixed set of fields; user ids are hashed with a server key, so they can't be traced back without it | `audit.py` | `test_audit.py` | Live |
 | AU-11 Audit record retention | The database copy is kept 30 days, then deleted automatically. The copy sent to the analytics service (PostHog, when its key is set) follows PostHog's own retention | `audit.py`, `db.py` (TTL index) | `test_audit.py` | Live |
 
+**Operational events (#278).** Besides the security events, the API sends the
+analytics service events about how it is running: each speech-to-text and
+model-service call (what it was for, ok / unreadable / unavailable, and how
+long it took), each 503 and which part was down (speech-to-text, the voice
+model, email, the speech-to-text budget, a missing setting, the database),
+each email sent or not sent (what it was for and why not), health warnings
+(a pause switch unreadable, client addresses missing, a security event not
+saved; each at most once every 10 minutes), a passage refused (expired, used,
+replaced or not found), a signed-in request refused (expired, invalid, ended,
+account gone, a voice check against a replaced Voice ID, or from another
+site; refusals and outages at most 60 a minute of each kind, so a flood can't crowd out the security events) and each start of the API with the deployed commit. A voice check's
+event also carries, to the analytics service only, whether each of the three
+checks passed, how long it took, tries left, whether it paused voice checks,
+and the recording's format, size, seconds of speech and share of clipped
+audio, so a replay that fails both the words and liveness shows as both.
+These go to the analytics service only, never to the database copy or the
+Activity screen. Each event takes only listed fields, each a yes/no, a number
+or a short code word (checked as it's sent, so an email address, a sentence
+or a token can't pass), and never a score or a transcript; the user is the
+same keyed stand-in id. Recording never waits on the network or fails a
+request (`audit.measure`, `test_operational_events.py`).
+
 ## Configuration Management (CM)
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
@@ -144,7 +166,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| SI-4 System monitoring | Security events feed an analytics dashboard; front-end errors and the sign-up → voice-check funnel are reported under a keyed stand-in id, never the account id, with session recording off and nothing sent when the browser asks not to be tracked | `audit.py`, `frontend/src/posthog.ts` | `test_audit.py`, `posthog.test.ts` | Live |
+| SI-4 System monitoring | Security events and operational events (service outcomes and timings, outages, emails, health warnings, refused sessions and passages, restarts; see Audit and Accountability) feed an analytics dashboard; front-end errors and the sign-up → voice-check funnel are reported under a keyed stand-in id, never the account id, with session recording off and nothing sent when the browser asks not to be tracked | `audit.py`, `frontend/src/posthog.ts` | `test_audit.py`, `test_operational_events.py`, `posthog.test.ts` | Live; operational events in the next release (#278) |
 | SI-4(5) System-generated alerts | An outside monitor checks `/health` every 5 minutes and emails an alert when the API stops answering and when it's back; a scheduled GitHub check opens an "API is down" issue as a backup | UptimeRobot, `.github/workflows/uptime.yml` | `test_uptime_check.py` | Live; documented in the next release (#230) |
 | SI-10 Information input validation | Every request body is validated against a schema; uploads are checked for type and size; passages are single-use | `schemas.py`, `audio_upload.py`, `challenges.py` | `test_signup.py`, `test_enroll.py`, `test_challenge.py` | Live |
 | SI-11 Error handling | Errors return plain messages without internals; the server's text is never shown as-is in the app | `main.py`, `frontend/src/api/errors.ts` | `test_*` (error cases), `errors.test.ts` | Live |

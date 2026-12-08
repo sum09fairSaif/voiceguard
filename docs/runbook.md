@@ -32,6 +32,23 @@ Who is watching, and when, is in the team's own rota (not in this repo).
   | `audit_not_recorded` | A security event wasn't saved, or didn't reach PostHog |
   | `Server not configured` | A required setting is missing on the server |
 
+- **PostHog** (when `POSTHOG_API_KEY` is set on the server): besides the
+  security events, the API's operational events (#278) answer "is something
+  down?" without the Render logs:
+
+  | Event | Means |
+  |---|---|
+  | `service_unavailable` | A user got a 503; `part` says what was down (speech_to_text, voice_model, email, transcription_budget, not_configured, database) |
+  | `speech_to_text_call` / `model_service_call` | One call each: `outcome` (ok, unreadable, unavailable) and `duration_ms`; slow or failing calls show here first |
+  | `email_not_sent` | An email didn't go: `purpose`, and `reason` (unreachable, refused_<status>, not_configured) |
+  | `switch_unreadable`, `client_address_missing`, `audit_not_recorded` | Health warnings, at most once every 10 minutes each |
+  | `api_started` | The API started; `version` is the deployed commit (a restart loop shows as many in a row) |
+  | `session_refused`, `passage_refused` | Refused sign-ins and passages, with why |
+
+  A voice check's `voice_check_*` event in PostHog also says whether each
+  check passed (`words_passed`, `voice_passed`, `liveness_passed`), never the
+  scores; the Render log still has the scores.
+
 - **The pause switches:** `python scripts/switch.py status` (see below).
 
 ## Pause switches
