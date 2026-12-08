@@ -43,7 +43,7 @@ that's our own domain: the app on `app.get-voiceguard.tech` and the API on
 `api.get-voiceguard.tech`, so on Vercel `VITE_API_BASE_URL` must be
 `https://api.get-voiceguard.tech` (already set, and listed in `connect-src` in
 `vercel.json`). The older `voiceguard-nu.vercel.app` address is a different
-site, so signing in doesn't work from it once the cookie is the only sign-in. Locally, `localhost:5173` and `localhost:8000` count as the
+site; it redirects to `app.get-voiceguard.tech`. Locally, `localhost:5173` and `localhost:8000` count as the
 same site, so nothing changes (in Safari, set `SESSION_COOKIE_SECURE=false`
 in the backend's `.env`). Vercel preview links aren't on our domain, so
 signing in doesn't work from them.

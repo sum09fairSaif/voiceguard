@@ -6,7 +6,7 @@ Voice-biometric multi-factor authentication with anti-spoofing and deepfake dete
 
 - **Live app:** https://app.get-voiceguard.tech/
 - **Live API:** https://api.get-voiceguard.tech/ (health check at [`/health`](https://api.get-voiceguard.tech/health); the interactive docs are only on a local server, see [Backend](#2-backend))
-- Our own domain, `get-voiceguard.tech` (#193), so the app and API share a site for the sign-in cookie (#102) and email can come from our own address. The earlier addresses, https://voiceguard-nu.vercel.app/ and https://voiceguard-83cj.onrender.com/, still work for now.
+- Our own domain, `get-voiceguard.tech` (#193), so the app and API share a site for the sign-in cookie (#102) and email can come from our own address. The earlier frontend address, https://voiceguard-nu.vercel.app/, redirects to the app; the earlier API address, https://voiceguard-83cj.onrender.com/, still answers.
 
 > The free hosting tiers sleep when idle, so the first request after a
 > while can take up to a minute.
@@ -87,7 +87,7 @@ as soon as the voiceprint is built or the checks have run.
   the account and its last sign-in; **Activity** lists the account's own
   security events from the last 30 days (what happened and when, never which
   check failed), marking the ones worth a look, such as a wrong password or a
-  replaced Voice ID; **Settings** can change the password, replace the Voice
+  replaced Voice ID; **Settings** can change the password (through an emailed reset link), replace the Voice
   ID and delete the account.
 - **Delete your account (#253):** from Settings, with the password typed
   again. The voiceprint, every record kept for the account and the account
@@ -126,7 +126,7 @@ Each row is a user story (see the
 | #15 Content check | ✅ Done (OpenAI Whisper) | — |
 | #10 Enroll voice profile | ✅ Done | ✅ Enrollment screens (after signup, or after sign-in until enrolled) |
 | #16 Identity check | ✅ Done (SpeechBrain ECAPA) | — |
-| #17 Liveness / anti-spoof check | 🟡 XLS-R + AASIST model live (#231); checking it in the deployed app with each team member, and against voice clones, is still open | — |
+| #17 Liveness / anti-spoof check | 🟡 XLS-R + AASIST model live (#231); tested on the deployed app (2026-12-08, one team member): every live read passed; of three replays with logged scores, liveness rejected two and the voice match the third; two more failed the words check; not tested against voice clones of our own voices | — |
 | #18 Combine the three checks | ✅ All three must pass; liveness can veto | — |
 | #19 Result screen with retry | ✅ Counts failed checks; pauses them after 3 | ✅ Done (shows attempts left and the pause) |
 | #20 Account recovery (email code) | ✅ Email code, then a new Voice ID replaces the old one | ✅ Offered once voice checks pause; code screen, then recording |
@@ -150,8 +150,9 @@ in use (`aasist-xlsr-tune`, XLS-R + AASIST fine-tuned by the team) has a 9.8%
 equal error rate on In-the-Wild, a deepfake set it never trained on; at the
 threshold the app uses, 14.4% of those deepfakes still pass. On the team's own
 recordings, on the two speakers its threshold wasn't chosen on, it rejected 1
-of 20 live reads and let through 1 of 6 replays. It hasn't been tested against
-voice clones of our own voices. Training tools and results are in
+of 20 live reads and let through 1 of 6 replays. Tested on the deployed
+app (2026-12-08, one team member's account): every live read passed (6 of 6); of three replays of a recording with logged scores, two were rejected by the liveness check (scores 0.39 and 1.17, pass mark 1.2) and one, a clean recording made to stress-test it, passed it at 1.27 and was rejected by the voice match. Two more replays were rejected by the words check. It hasn't been tested against voice clones of our
+own voices. Training tools and results are in
 [ml/liveness/README.md](ml/liveness/README.md).
 
 ## Demo
@@ -174,22 +175,25 @@ You can also call the API directly. For example, with `curl`:
 
 ```bash
 API=https://api.get-voiceguard.tech
+# The session comes back as a cookie (saved in cookies.txt). Requests that
+# carry it must say they come from the app, or the API refuses them.
+ORIGIN="Origin: https://app.get-voiceguard.tech"
 
 # Create an account. The live API has email verification on, so this answers
-# 202 with no token and emails a 6-digit code (with it off: a token right away).
-curl -X POST $API/api/auth/signup -H "Content-Type: application/json" \
+# 202 and emails a 6-digit code (with it off: the session cookie right away).
+curl -X POST $API/api/auth/signup -H "$ORIGIN" -H "Content-Type: application/json" \
   -d '{"full_name": "Alex Morgan", "email": "alex@example.com", "password": "violet-harbor-lamp-quietly"}'
 
-# Confirm the email with that code. The response includes an access token.
-curl -X POST $API/api/auth/email/verify -H "Content-Type: application/json" \
+# Confirm the email with that code. This starts the session (the cookie).
+curl -X POST $API/api/auth/email/verify -c cookies.txt -H "$ORIGIN" -H "Content-Type: application/json" \
   -d '{"email": "alex@example.com", "code": "123456"}'
 
-# Get a passage to read (use the access_token from above).
-curl -X POST $API/api/challenge -H "Authorization: Bearer <access_token>"
+# Get a passage to read.
+curl -X POST $API/api/challenge -b cookies.txt -H "$ORIGIN"
 # -> {"attempt_id": "...", "passage": "The sleepy tiger polished the rusty lantern near the bridge.", "expires_at": "..."}
 
 # Send a recording of the passage being read.
-curl -X POST $API/api/verify -H "Authorization: Bearer <access_token>" \
+curl -X POST $API/api/verify -b cookies.txt -c cookies.txt -H "$ORIGIN" \
   -F attempt_id=<attempt_id> -F "audio=@attempt.webm;type=audio/webm"
 # -> {"decision": "incomplete", "reason": "...", "content": null, "identity": null,
 #     "liveness": null, "attempts_left": ..., ...}
@@ -210,9 +214,9 @@ curl -X POST $API/api/verify -H "Authorization: Bearer <access_token>" \
 | POST | `/api/auth/password-reset/check` | Whether a reset link still works, without using it up (204, or 400 if it can't be used) | No (the link) |
 | POST | `/api/auth/password-reset/confirm` | Set a new password with the link's token (same rules as signup; 400 if the link expired or was used). Clears the sign-in lockout and ends every session the account had (204); then sign in | No (the link) |
 | POST | `/api/challenge` | Get a fresh, single-use passage to read (expires in 2 min); 423 while voice checks are paused | Limited token |
-| POST | `/api/verify` | Send a recording of the passage; runs the checks and returns the decision, `attempts_left` and `fallback_required`, plus a voice-verified `access_token` (15 min) when approved; 423 while voice checks are paused. Each check's outcome (`content`, `identity`, `liveness`) and a reason naming the failed check only while `VERIFY_CHECK_DETAILS` is on; off, those are `null` and the reason is general | Limited token |
+| POST | `/api/verify` | Send a recording of the passage; runs the checks and returns the decision, `attempts_left` and `fallback_required`, plus a voice-verified session (15 min) when approved, set as the cookie (and as `access_token` in the body only while `TOKEN_IN_RESPONSE_BODY` is on; it's off live); 423 while voice checks are paused. Each check's outcome (`content`, `identity`, `liveness`) and a reason naming the failed check only while `VERIFY_CHECK_DETAILS` is on; off, those are `null` and the reason is general | Limited token |
 | GET | `/api/enroll` | Enrollment progress, a sentence to read for the next sample, and whether this session may enroll (`can_enroll`) | Limited token |
-| POST | `/api/enroll/samples` | Add one voice sample (it must hold every word of the sentence, in order, sound live, and match the earlier samples); the voiceprint is built after 3 good ones. Only the signup session, within 30 min of creating the account, or the session that confirmed the email, within 30 min of confirming; never before the email is confirmed (when verification is on); until 2026-11-16 00:00 ET, accounts made before this rule may also enroll after signing in (403 otherwise) | Signup token (or sign-in token during the grace period) |
+| POST | `/api/enroll/samples` | Add one voice sample (it must hold every word of the sentence, in order, sound live, and match the earlier samples); the voiceprint is built after 3 good ones. Only the signup session, within 30 min of creating the account; the session that confirmed the email, within 30 min of confirming; or, to replace a Voice ID, the session that confirmed a recovery code, within 30 min of confirming it. Never before the email is confirmed (when verification is on); 403 otherwise | Signup token, the token from confirming the email, or the token of a session that confirmed a recovery code |
 | DELETE | `/api/enroll/samples` | Start enrollment over | Limited token |
 | POST | `/api/recovery/code` | Email a 6-digit code to replace the Voice ID (202): from Settings with a voice-verified token, or with a limited token while voice checks are paused (409 otherwise, or with no Voice ID yet) | Limited token (paused) or voice-verified token |
 | POST | `/api/recovery/verify` | Confirm the code: this session may record a new Voice ID for 30 minutes (through `/api/enroll/samples`). Only in the session that asked for it; a wrong, used or expired code all get the same 400 | Same as above |
@@ -247,9 +251,10 @@ check, and cleared at sign-out. Requests that change something must come from
 one of our own pages (their `Origin` is checked against `ALLOWED_ORIGINS`), so
 another site can't act with a signed-in user's cookie. The frontend and API
 must share a site for the browser to send the cookie (our own domain:
-`app.` and `api.` addresses). The frontend uses only the cookie (#192). While
-`TOKEN_IN_RESPONSE_BODY` is on (the default), the API also returns the token in
-the response body, where a script on the page could read it. An
+`app.` and `api.` addresses). The frontend uses only the cookie (#192). With
+`TOKEN_IN_RESPONSE_BODY` on (the default), the API also returns the token in
+the response body, where a script on the page could read it; it's off on the
+live API, so live responses carry no token. An
 `Authorization: Bearer` header works whatever that setting says (it's read
 before the cookie).
 
@@ -416,7 +421,7 @@ runs the tests, lint and the frontend build on every pull request.
 ## Out of scope (not in the MVP)
 
 - Authenticating live phone callers into a call center
-- Native mobile app (web first; React Native comes later)
+- Native mobile app (the app is web only)
 - Languages other than English
 - On-device (offline) verification
 
@@ -439,8 +444,8 @@ runs the tests, lint and the frontend build on every pull request.
 - **Resend:** sending email
 - **PostHog:** security event dashboards and browser analytics (optional)
 - **UptimeRobot:** down alerts for the API
-- **Name.com:** the `get-voiceguard.tech` domain
-- **Cloudflare:** DNS for the domain, in front of the API
+- **Name.com:** the `get-voiceguard.tech` domain and its DNS
+- **Cloudflare:** Render serves the API through it (not a team account); it adds the `CF-Connecting-IP` header the API reads for per-client limits
 
 ## Top risks and mitigations
 

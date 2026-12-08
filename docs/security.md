@@ -41,10 +41,12 @@ codes, sessions and reset links).
    person rather than a played-back recording. All three must pass; liveness
    can veto. The answer is only approved, rejected, or incomplete (no Voice ID
    yet), never which check failed, while `VERIFY_CHECK_DETAILS` is off (the default).
-   *(Partly: live, but it hasn't been checked in the deployed app with each team
-   member. Each liveness model has its own pass mark, chosen from the
+   *(Live. Tested on the deployed app on 2026-12-08 with one team member's
+   account: every live read passed (6 of 6); of three replays of a recording with logged scores, two were rejected by the liveness check (scores 0.39 and 1.17) and one, a clean recording made to stress-test it, passed it at 1.27 and was rejected by the voice match. Two more replays were rejected by the words check.
+   Each liveness model has its own pass mark, chosen from the
    team's own recordings except the fallback's (#232, for #231 and #142). The model trained to tell replays from live
-   reads (`aasist-xlsr-tune`) runs in the model service: on the team's held-out
+   reads (`aasist-xlsr-tune`) runs in the model service (it reported that model
+   on 2026-12-08): on the team's held-out
    recordings it rejected 1 of 20 live reads and let through 1 of 6 replays. It
    hasn't been tested against AI voice clones (see Not tested). If the model
    service is started without `LIVENESS_WEIGHTS`, it falls back to the first model
@@ -89,9 +91,9 @@ codes, sessions and reset links).
    the password they set.
 7. **Where the session is kept.** The server sets the session as an HttpOnly,
    Secure, SameSite=Strict cookie, which page scripts can't read, and the app
-   uses only the cookie (#192). *(Partly: while `TOKEN_IN_RESPONSE_BODY` is on,
-   which is the default, the API also returns the token in the response body,
-   where a script injected into the page could read it. The API also accepts the
+   uses only the cookie (#192). *(Live. `TOKEN_IN_RESPONSE_BODY` is off on the
+   live API, so responses carry no token (checked 2026-12-08: `access_token` is
+   `null` at sign-in); it's on by default elsewhere. The API also accepts the
    token in an `Authorization: Bearer` header, read before the cookie whatever
    that setting says (`request_token` in `security.py`), so a copied token works
    until it expires.)*
@@ -113,7 +115,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
 | AC-3 Access enforcement | Every protected route checks a signed token; the account itself needs a voice-verified one (403 for a password alone) | `security.py` (`get_current_user_id`, `get_verified_user_id`) | `test_tokens.py`, `test_account.py` | Live |
-| AC-7 Unsuccessful logon attempts | Repeated wrong passwords lock that client out of the account; a higher per-account ceiling stops guessing spread over many addresses. Repeated rejected voice checks pause voice checks for the account; a completed Voice ID replacement ends that pause early. The lockouts, and the per-address counters for email codes and reset requests, keep each email address only as a keyed hash (HMAC-SHA-256 with a key derived from `JWT_SECRET`, one label per purpose), so a copy of the database can't be matched against a list of addresses (#270); a one-off script deletes the rows from before that change | `routers/auth.py`, `routers/password_reset.py`, `login_lockout.py`, `voice_attempts.py`, `routers/enroll.py`, `keyed_hash.py`, `scripts/clear_address_counters.py` | `test_login.py`, `test_login_lockout.py`, `test_verify.py`, `test_recovery.py`, `test_enroll.py`, `test_keyed_hash.py`, `test_clear_address_counters.py` | Live |
+| AC-7 Unsuccessful logon attempts | Repeated wrong passwords lock that client out of the account; a higher per-account ceiling stops guessing spread over many addresses. Repeated rejected voice checks pause voice checks for the account; a completed Voice ID replacement ends that pause early. The lockouts, and the per-address counters for email codes and reset requests, keep each email address only as a keyed hash (HMAC-SHA-256 with a key derived from `JWT_SECRET`, one label per purpose), so a copy of the database can't be matched against a list of addresses (#270); rows from before that change stopped counting at the deploy and expired within about an hour | `routers/auth.py`, `routers/password_reset.py`, `login_lockout.py`, `voice_attempts.py`, `routers/enroll.py`, `keyed_hash.py`, `scripts/clear_address_counters.py` | `test_login.py`, `test_login_lockout.py`, `test_verify.py`, `test_recovery.py`, `test_enroll.py`, `test_keyed_hash.py`, `test_clear_address_counters.py` | Live |
 | AC-9 Previous logon notification | After a full sign-in, the account screen shows when the account last signed in, so a sign-in the user doesn't recognise can be spotted | `routers/account.py` (`GET /api/me`), `pages/AccountPage.tsx` | `test_account.py`, `AccountPage.test.tsx` | Live |
 | AC-9(1) Unsuccessful logons | An Activity screen lists the account's own security events from the last 30 days (what happened and when, never why), including wrong passwords typed for it by anyone, lockouts, recovery codes sent and Voice ID replacements | `audit.py`, `GET /api/activity`, `pages/ActivityPage.tsx` | `test_activity.py`, `ActivityPage.test.tsx` | Partly: the control asks for a notice at sign-in; the Activity screen lists the attempts but only when the user opens it, and only after a passed voice check, so an owner whose Voice ID was replaced by someone else can't reach it (see Authentication model, step 6) |
 | AC-12 Session termination | Tokens expire (60 min limited, 15 min voice-verified); sign-out ends the session on the server; a password reset ends every session the account had, and so does replacing the Voice ID, once before the new one is saved and again after it, and so does deleting the account. A voice check that overlaps a reset or a replacement counts for nothing: it gives no token, and a rejection doesn't pause voice checks | `security.py`, `sessions.py`, `POST /api/auth/logout`, `routers/password_reset.py`, `routers/enroll.py`, `routers/verify.py`, `routers/account.py` | `test_sessions.py`, `test_password_reset.py`, `test_enroll.py`, `test_verify.py`, `test_delete_account.py` | Live |
@@ -144,7 +146,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 
 | Control | What VoiceGuard does | Where | Tested in | Status |
 |---|---|---|---|---|
-| IA-2(2) Multi-factor authentication (non-privileged accounts) | Password plus a voice check with liveness; only both together open the account. Under SP 800-63B-4 a voice match alone doesn't count as a factor (see Authentication model) | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Partly: live, including the replay-trained liveness model; it hasn't been checked in the deployed app with each team member |
+| IA-2(2) Multi-factor authentication (non-privileged accounts) | Password plus a voice check with liveness; only both together open the account. Under SP 800-63B-4 a voice match alone doesn't count as a factor (see Authentication model) | `routers/verify.py`, `decision.py`, `security.py` | `test_verify.py`, `test_decision.py`, `test_tokens.py` | Live, including the replay-trained liveness model (tested on the deployed app on 2026-12-08 with one team member's account: every live read passed; of three replays with logged scores, liveness rejected two and the voice match the third; two more failed the words check) |
 | IA-5 Authenticator management | A first voiceprint can be set up only right after signing up or confirming the email, so someone who later learns the password can't attach their own voice. Replacing one can't be done with a password alone: it needs a single-use code emailed to the account's own address, plus either a voice-verified session (password and voice, from Settings, as SP 800-63B-4 asks before binding a new authenticator) or, after repeated failed voice checks pause them, the password session. The code works only in the session that asked for it and for the same reason (Settings or paused). The old voiceprint keeps working until the new one is complete; every session ends just before it's saved and again after, and the owner is sent a best-effort email notice. Accepted risk: access to the account's email inbox is enough to replace the voiceprint, since a reset link sets a new password and the paused path then works (see Authentication model, step 6). Reset links are single-use, expire in 30 minutes and are stored only as a hash; email codes expire in 15 minutes with a limited number of tries | `enrollment_window.py`, `routers/enroll.py`, `recovery.py`, `routers/recovery.py`, `password_reset.py`, `email_verification.py` | `test_enrollment_window.py`, `test_enroll.py`, `test_recovery.py`, `test_password_reset.py`, `test_email_verification.py` | Live |
 | IA-5(1) Password-based authentication | 15+ characters, no composition rules, whole-password check against common/breached/context words and patterns, reason shown, bcrypt storage | `password_policy.py`, `schemas.py`, `security.py` | `test_password_policy.py`, `test_signup.py` | Live |
 | IA-11 Re-authentication | A voice-verified session lasts 15 minutes, then the voice check is needed again | `security.py` | `test_tokens.py` | Live |
@@ -176,7 +178,7 @@ Recordings are never stored; voiceprints are stored encrypted.
 | SC-8 Transmission confidentiality | HTTPS only: the hosting platforms terminate TLS, the frontend's host (Vercel) sends HSTS by default (two years), and the page upgrades any plain request. The API's host doesn't send HSTS | Hosting; `frontend/vercel.json` (the upgrade) | `securityHeaders.test.ts` (the upgrade); HSTS checked by hand on the live site | Live |
 | SC-13 Cryptographic protection | bcrypt for passwords, HMAC-SHA256 signed tokens, Fernet (AES-128-CBC + HMAC) for stored voiceprints, SHA-256 hashes for reset links | `security.py`, `voiceprints.py`, `password_reset.py` | `test_signup.py`, `test_tokens.py`, `test_voiceprints.py`, `test_password_reset.py` | Live |
 | SC-18 Mobile code | A Content Security Policy lets the page run only its own scripts, and connect only to our API and the analytics ingest address; it can't be framed by another site | `frontend/vercel.json` | `securityHeaders.test.ts` | Live |
-| SC-23 Session authenticity | Tokens are signed and carry an id, a session id, an issuer and an audience; any edit breaks the signature; signed-out sessions, and those of deleted accounts, are refused. The session cookie is HttpOnly, Secure and SameSite=Strict | `security.py`, `sessions.py`, `session_cookie.py` | `test_tokens.py`, `test_sessions.py`, `test_cookie_session.py` | Partly: the app uses only the cookie (#192), but while `TOKEN_IN_RESPONSE_BODY` is on (the default) the API also returns the token in the response body, and it accepts the token in an `Authorization: Bearer` header whatever that setting says |
+| SC-23 Session authenticity | Tokens are signed and carry an id, a session id, an issuer and an audience; any edit breaks the signature; signed-out sessions, and those of deleted accounts, are refused. The session cookie is HttpOnly, Secure and SameSite=Strict | `security.py`, `sessions.py`, `session_cookie.py` | `test_tokens.py`, `test_sessions.py`, `test_cookie_session.py` | Live: the app uses only the cookie (#192), and the live API returns no token in response bodies (`TOKEN_IN_RESPONSE_BODY` off, checked 2026-12-08). The API also accepts the token in an `Authorization: Bearer` header whatever that setting says |
 | SC-28 Protection of information at rest | Voiceprints are encrypted; recordings are never stored; passwords are hashed | `voiceprints.py`, `audio_upload.py` | `test_voiceprints.py`, `test_enroll.py` | Live |
 
 ## System and Information Integrity (SI)
@@ -191,5 +193,5 @@ Recordings are never stored; voiceprints are stored encrypted.
 
 ## Not tested
 
-The replay check in the deployed app with each team member, and AI voice
-clones.
+AI voice clones of our own voices. The deployed replay check was done with one
+team member's account (see Authentication model, step 4).
