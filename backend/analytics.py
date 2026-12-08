@@ -45,10 +45,14 @@ FIELDS: dict[str, frozenset[str]] = {
     # The server started (a deploy, a restart or a free-tier wake-up), with
     # the deployed commit.
     "api_started": frozenset({"version"}),
-    # A passage that couldn't be used: reason expired_or_used.
+    # A passage or enrollment sentence that couldn't be used: reason
+    # expired_or_used; purpose: verify or enroll.
     "passage_refused": frozenset({"reason", "purpose"}),
-    # A request whose session was refused. reason: expired, signed_out,
-    # invalid or other_site.
+    # A sign-in session refused: reason expired, invalid, signed_out (ended by
+    # sign-out, a reset or a new Voice ID) or account_gone. A request with no
+    # session at all isn't one: that's every signed-out visitor. Also a
+    # request that changes something refused for not coming from our own
+    # pages: reason other_site, or no_origin (the cookie without an Origin).
     "session_refused": frozenset({"reason"}),
 }
 

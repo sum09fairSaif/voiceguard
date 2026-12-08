@@ -4,6 +4,7 @@ from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pymongo.collection import Collection
 
+import analytics
 import config
 import switches
 from audio_upload import read_recording
@@ -173,6 +174,9 @@ def add_enrollment_sample(
         content = use_prompt(prompts, user_id, transcript)
         if not content.passed:
             problem = WRONG_WORDS
+        if content.total == 0:
+            # No current sentence: it expired or was already used.
+            analytics.record("passage_refused", user_id, reason="expired_or_used", purpose="enroll")
     # The recording isn't needed past this point and is never stored.
     del recording
 

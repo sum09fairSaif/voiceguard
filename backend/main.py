@@ -1,5 +1,7 @@
 import logging
 import math
+import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -43,7 +45,21 @@ class VoiceGuardAPI(FastAPI):
         return SecurityHeadersMiddleware(super().build_middleware_stack())
 
 
-app = VoiceGuardAPI(title="VoiceGuard API", version="0.1.0", **docs_settings(config.DOCS_ENABLED))
+def deployed_version() -> str:
+    """The deployed commit, short: Render sets RENDER_GIT_COMMIT. "unknown"
+    anywhere else, or if it isn't a commit id."""
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    return commit[:7] if len(commit) >= 7 and all(c in "0123456789abcdef" for c in commit) else "unknown"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # A deploy, a restart or a free-tier wake-up, for the dashboards (#278).
+    analytics.record("api_started", version=deployed_version())
+    yield
+
+
+app = VoiceGuardAPI(title="VoiceGuard API", version="0.1.0", lifespan=lifespan, **docs_settings(config.DOCS_ENABLED))
 
 # Refuses oversized request bodies before anything reads them. Added before
 # CORS so CORS wraps it: the frontend can read the 413 like any other error.

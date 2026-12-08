@@ -1301,3 +1301,36 @@ def test_starting_again_after_abandoning_begins_from_nothing(client, embedder, f
     body = client.get(STATUS_URL, headers=voice_verified()).json()
     assert body["status"] == "not_started"
     assert body["replacing"] is True
+
+
+def _posthog(monkeypatch):
+    import audit
+
+    queued = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args))
+    return queued
+
+
+def test_an_expired_sentence_is_recorded_as_refused(client, embedder, transcriber, enroll_prompts, monkeypatch):
+    queued = _posthog(monkeypatch)
+    client.get(STATUS_URL, headers=signed_in())
+    transcriber.heard = newest_prompt(enroll_prompts)
+    enroll_prompts.update_many({}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}})
+
+    client.post(SAMPLES_URL, headers=signed_in(), files={"audio": ("s.webm", RECORDING, "audio/webm")})
+
+    refused = [fields for event, _user, _reason, fields in queued if event == "passage_refused"]
+    assert refused == [{"reason": "expired_or_used", "purpose": "enroll"}]
+
+
+def test_wrong_words_for_a_current_sentence_arent_a_refused_passage(
+    client, embedder, transcriber, enroll_prompts, monkeypatch
+):
+    queued = _posthog(monkeypatch)
+    client.get(STATUS_URL, headers=signed_in())
+    transcriber.heard = "something else entirely"
+
+    client.post(SAMPLES_URL, headers=signed_in(), files={"audio": ("s.webm", RECORDING, "audio/webm")})
+
+    assert [event for event, *_ in queued if event == "passage_refused"] == []

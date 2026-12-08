@@ -11,6 +11,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo.collection import Collection
 
+import analytics
 import config
 from db import get_users_collection
 from session_cookie import token_from_cookie
@@ -156,6 +157,7 @@ def get_token_claims(
     # A token never outlives its account (#194): an unconfirmed account can
     # be deleted, or replaced by a new signup with the same email.
     if not account_exists(accounts(), claims["sub"]):
+        analytics.record("session_refused", reason="account_gone")
         raise _not_signed_in("This account no longer exists. Please sign up or sign in again.")
     return claims
 
@@ -177,8 +179,10 @@ def claims_for(token: str, revoked: Callable) -> dict:
             options={"require": ["sub", "exp", "jti", "sid", "iss", "aud"]},
         )
     except jwt.ExpiredSignatureError:
+        analytics.record("session_refused", reason="expired")
         raise _not_signed_in("Your session has expired. Please sign in again.")
     except jwt.InvalidTokenError:
+        analytics.record("session_refused", reason="invalid")
         raise _not_signed_in("Your login token is not valid. Please sign in again.")
     # Only now the database: a database error here is a 503, never access.
     ensure_session_not_ended(revoked(), claims)
@@ -190,6 +194,7 @@ def ensure_session_not_ended(revoked: Collection, claims: dict) -> None:
     runs a while (a voice check) checks again before it acts: a replacement
     or reset may have ended the session since (#236)."""
     if is_revoked(revoked, claims["sid"], claims["sub"], session_started(claims)):
+        analytics.record("session_refused", reason="signed_out")
         raise _not_signed_in("This sign-in has ended. Please sign in again.")
 
 

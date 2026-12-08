@@ -289,7 +289,6 @@ def test_database_outage_returns_503(client, transcriber):
 
     assert submit(client, str(ObjectId())).status_code == 503
 
-
 # --- Rate limit and spend log -------------------------------------------------
 
 
@@ -429,13 +428,7 @@ def test_identity_and_liveness_scores_are_not_sent_back(client, transcriber, emb
     assert body["identity"] == "passed"
     assert body["liveness"] == "passed"
     assert set(body) == {
-        "decision",
-        "reason",
-        "content",
-        "identity",
-        "liveness",
-        "attempts_left",
-        "fallback_required",
+        "decision", "reason", "content", "identity", "liveness", "attempts_left", "fallback_required",
         "access_token",
     }
 
@@ -758,11 +751,7 @@ def test_requests_that_fail_before_the_paid_call_dont_use_the_budget(client, tra
 
 def token_claims(token):
     return jwt.decode(
-        token,
-        config.JWT_SECRET,
-        algorithms=[config.JWT_ALGORITHM],
-        audience=config.JWT_AUDIENCE,
-        issuer=config.JWT_ISSUER,
+        token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM], audience=config.JWT_AUDIENCE, issuer=config.JWT_ISSUER
     )
 
 
@@ -1226,3 +1215,11 @@ def test_a_model_service_outage_is_recorded_as_unavailable(client, transcriber, 
     (call,) = _sent(posthog, "model_service_call")
     assert call["outcome"] == "unavailable"
     assert call["purpose"] == "verify"
+
+
+def test_a_used_passage_is_recorded_as_refused(client, transcriber, attempt, posthog):
+    transcriber.heard = attempt["passage"]
+    submit(client, attempt["id"])
+    submit(client, attempt["id"])
+
+    assert _sent(posthog, "passage_refused") == [{"reason": "expired_or_used", "purpose": "verify"}]

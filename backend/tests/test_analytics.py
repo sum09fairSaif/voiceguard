@@ -285,3 +285,86 @@ def test_a_security_event_missing_our_database_is_a_health_warning(sent, monkeyp
     assert _fields(sent, "health_warning") == [{"kind": "audit_not_saved", "name": "login_failed"}]
     # The event itself still goes to PostHog.
     assert _fields(sent, "login_failed") == [{}]
+
+
+# --- Server start, passages and sessions -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("commit", "version"),
+    [("0123456789abcdef0123456789abcdef01234567", "0123456"), ("", "unknown"), ("not a commit", "unknown")],
+)
+def test_the_start_event_carries_the_deployed_commit_only(sent, monkeypatch, commit, version):
+    from fastapi.testclient import TestClient
+
+    from main import app
+
+    monkeypatch.setenv("RENDER_GIT_COMMIT", commit)
+    with TestClient(app):
+        pass
+
+    assert _fields(sent, "api_started") == [{"version": version}]
+
+
+def _token(user_id, **changes):
+    import jwt
+
+    from security import create_access_token
+
+    claims = jwt.decode(create_access_token(user_id), options={"verify_signature": False})
+    claims.update(changes)
+    return jwt.encode(claims, config.JWT_SECRET, algorithm=config.JWT_ALGORITHM)
+
+
+def _status_with(client, token):
+    return client.get("/api/enroll", headers={"Authorization": f"Bearer {token}"}).status_code
+
+
+def test_an_expired_session_is_recorded(sent, client, new_account):
+    assert _status_with(client, _token(new_account(), exp=1)) == 401
+    assert _fields(sent, "session_refused") == [{"reason": "expired"}]
+
+
+def test_an_invalid_session_is_recorded(sent, client):
+    assert _status_with(client, "not-a-token") == 401
+    assert _fields(sent, "session_refused") == [{"reason": "invalid"}]
+
+
+def test_a_signed_out_session_is_recorded(sent, client, new_account, revoked):
+    import jwt
+
+    from sessions import revoke
+
+    token = _token(new_account())
+    revoke(revoked, jwt.decode(token, options={"verify_signature": False})["sid"])
+
+    assert _status_with(client, token) == 401
+    assert _fields(sent, "session_refused") == [{"reason": "signed_out"}]
+
+
+def test_a_session_for_a_deleted_account_is_recorded(sent, client):
+    from bson import ObjectId
+
+    assert _status_with(client, _token(str(ObjectId()))) == 401
+    assert _fields(sent, "session_refused") == [{"reason": "account_gone"}]
+
+
+def test_no_session_at_all_is_not_recorded(sent, client):
+    assert client.get("/api/enroll").status_code == 401
+    assert _fields(sent, "session_refused") == []
+
+
+@pytest.mark.parametrize(
+    ("headers", "reason"),
+    [
+        ({"Origin": "https://evil.example.com"}, "other_site"),
+        ({"Cookie": "voiceguard_session=x"}, "no_origin"),
+    ],
+)
+def test_a_change_from_another_site_is_recorded(sent, client, monkeypatch, headers, reason):
+    import session_cookie
+
+    if "Cookie" in headers:
+        headers = {"Cookie": f"{session_cookie.cookie_name()}=x"}
+    assert client.post("/api/auth/logout", headers=headers).status_code == 403
+    assert _fields(sent, "session_refused") == [{"reason": reason}]

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
+import analytics
 import config
 import switches
 from audio_upload import read_recording
@@ -110,6 +111,7 @@ def verify(
         raise
     if passage is None:
         release_transcription(rate_limits)
+        analytics.record("passage_refused", user_id, reason="expired_or_used", purpose="verify")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This passage has expired or was already used. Please get a new one.",
