@@ -124,6 +124,17 @@ describe("only the listed events and fields leave the browser", () => {
     });
   });
 
+  // posthog-js puts the project token and the person's id in the event's
+  // properties, without a "$". Dropping them made PostHog discard every one
+  // of our events while its own page views still arrived (#278).
+  it("keeps what PostHog needs to accept the event, and drops campaign tags", () => {
+    const sent = onlyListedEvents(
+      event("signed_in", { token: "phc_test", distinct_id: "a1b2c3", utm_source: "newsletter", gclid: "x1" }),
+    );
+
+    expect(sent?.properties).toEqual({ $current_url: "https://app.example/", token: "phc_test", distinct_id: "a1b2c3" });
+  });
+
   it("never lists a field that could carry personal data or a secret", () => {
     const fields = Object.values(EVENT_FIELDS).flat();
     for (const banned of ["email", "name", "full_name", "token", "password", "passage", "audio", "score"]) {
