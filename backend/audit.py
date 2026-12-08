@@ -94,7 +94,7 @@ MEASURES = {
     "email_not_sent": {"purpose", "reason"},
     # Health warnings, each at most once per HEALTH_EVERY_SECONDS.
     "switch_unreadable": {"switch", "error"},
-    "client_address_missing": {"source"},
+    "client_address_missing": {"header_source"},
     "audit_not_recorded": {"where", "error", "event"},
     # A voice check refused before it ran, and why: expired, used, replaced
     # (a newer passage was asked for), not_found or unknown (challenges.py).
@@ -139,7 +139,7 @@ FIELD_KINDS = {
     "reason": "word",
     "switch": "word",
     "error": "word",
-    "source": "word",
+    "header_source": "word",
     "where": "word",
     "event": "word",
     "words_passed": "flag",
@@ -390,7 +390,7 @@ def measure(event: str, user_id: str | None = None, /, **fields) -> None:
         # Which problem a health warning is about (the switch, the address
         # source, the unsaved event), not its error's name, so the number of
         # kinds stays small and known.
-        warning = (event, properties.get("switch") or properties.get("source") or properties.get("event"))
+        warning = (event, properties.get("switch") or properties.get("header_source") or properties.get("event"))
         if event in HEALTH_WARNINGS and _warned_lately(warning):
             return
         # Per event, not per reason or path: a flood could vary either.

@@ -69,6 +69,14 @@ def _outage(request: Request, part: str) -> None:
     measure("service_unavailable", part=part, path=route_of(request.scope))
 
 
+def _missing_setting(exc: Exception) -> bool:
+    """A setting the server needs isn't set (OPENAI_API_KEY, the model
+    service's address, the email key...), rather than a service that's down.
+    Every such error says "... is not set." (transcription.py, voiceprints.py,
+    email_sender.py and the routes)."""
+    return str(exc).endswith("is not set.")
+
+
 # Refuses oversized request bodies before anything reads them. Added before
 # CORS so CORS wraps it: the frontend can read the 413 like any other error.
 app.add_middleware(BodyLimitMiddleware)
@@ -125,7 +133,7 @@ def voice_check_unavailable(request: Request, exc: Exception) -> JSONResponse:
     # The log says which part failed and why; the user just hears it's down.
     part = "speech-to-text" if isinstance(exc, TranscriptionUnavailable) else "voice-model"
     logger.warning("voice_check_unavailable path=%s part=%s reason=%s", request.url.path, part, exc)
-    _outage(request, part.replace("-", "_"))
+    _outage(request, "not_configured" if _missing_setting(exc) else part.replace("-", "_"))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "Voice checks are temporarily unavailable. Please try again shortly."},
@@ -137,7 +145,7 @@ def email_unavailable(request: Request, exc: EmailUnavailable) -> JSONResponse:
     # The log says what failed (never the key, address or message); the
     # user just hears the email couldn't go.
     logger.warning("email_unavailable path=%s reason=%s", request.url.path, exc)
-    _outage(request, "email")
+    _outage(request, "not_configured" if _missing_setting(exc) else "email")
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "We couldn't send the email right now. Please try again shortly."},

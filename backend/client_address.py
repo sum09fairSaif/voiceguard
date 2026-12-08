@@ -59,7 +59,8 @@ def client_address(request: Request) -> str | None:
 
     if not address:
         # For the dashboard (#278); at most once every 10 minutes.
-        measure("client_address_missing", source=source)
+        # Not "source": every PostHog event already has one ("backend").
+        measure("client_address_missing", header_source=source)
         if not _warned_missing:
             # Once per process: means CLIENT_IP_SOURCE doesn't match what the
             # proxies send, so per-client limits are off until it's fixed.

@@ -4,6 +4,7 @@ and nothing personal or any score."""
 
 import logging
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import jwt
@@ -17,14 +18,17 @@ import audit
 import client_address
 import config
 import email_sender
+import embedding
 import main
 import switches
+import transcription
 from audit import FIELD_KINDS, MEASURES, VOICE_CHECK_DETAILS, hashed, measure, track
 from challenges import create_challenge, refusal_reason, use_challenge
 from email_sender import EmailUnavailable, send_email
 from embedding import get_embedder
 from identity_check import IdentityUnavailable
 from main import app
+from routers import verify as verify_route
 from security import create_access_token
 from tests.test_verify import LIVE, SPOOFED, USERS_VOICE, FakeEmbedder, FakeTranscriber
 from transcription import get_transcriber
@@ -34,9 +38,10 @@ USER_ID = str(ObjectId())
 
 
 @pytest.fixture
-def sent(monkeypatch):
+def sent(monkeypatch, audit_events):
     """What would go to PostHog, as (event, user, properties). Nothing leaves
     the machine."""
+    # After audit_events (which empties the key), so the key set here holds.
     captured = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
     # True: queued, as the real queue says when it has room.
@@ -247,15 +252,29 @@ def test_a_voice_check_detail_that_isnt_listed_is_dropped(sent, caplog):
 
 
 @pytest.fixture
-def voice_check(client, challenges, voiceprints, new_account):
+def voice_check(client, challenges, voiceprints, new_account, monkeypatch):
     """An enrolled account, a fresh passage, and fake speech-to-text and
     model service. Returns a function that runs one voice check."""
     new_account(USER_ID)
     save_voiceprint(voiceprints, USER_ID, USERS_VOICE)
     transcriber = FakeTranscriber()
     embedder = FakeEmbedder(voice=USERS_VOICE)
-    app.dependency_overrides[get_transcriber] = lambda: transcriber
-    app.dependency_overrides[get_embedder] = lambda: embedder
+    # A clock the fakes move on: speech-to-text takes 0.8 s, the model
+    # service 1.5 s, so each duration can be checked exactly.
+    clock = SimpleNamespace(now=100.0)
+    fake_time = SimpleNamespace(monotonic=lambda: clock.now)
+    for module in (transcription, embedding, verify_route):
+        monkeypatch.setattr(module, "time", fake_time)
+
+    def slow(fake, seconds):
+        def call(audio, filename):
+            clock.now += seconds
+            return fake(audio, filename)
+
+        return call
+
+    app.dependency_overrides[get_transcriber] = lambda: slow(transcriber, 0.8)
+    app.dependency_overrides[get_embedder] = lambda: slow(embedder, 1.5)
 
     def run(said=None, liveness=LIVE, attempt_id=None):
         if attempt_id is None:
@@ -287,7 +306,8 @@ def test_an_approved_check_records_each_check_and_the_recording(sent, voice_chec
     assert properties["speech_seconds"] == 2.0
     assert properties["clipped_share"] == 0.0
     assert properties["liveness_model"] == "aasist-test"
-    assert isinstance(properties["duration_ms"], int)
+    # Both calls, and nothing else that takes time here.
+    assert properties["duration_ms"] == 800 + 1500
 
 
 def test_a_replay_that_fails_the_words_and_liveness_shows_both(sent, voice_check):
@@ -325,10 +345,10 @@ def test_each_service_call_records_its_outcome_and_duration(sent, voice_check):
 
     [stt] = named(sent, "speech_to_text_call")
     assert stt["purpose"] == "verify" and stt["outcome"] == "ok" and stt["format"] == "webm"
-    assert stt["model"] == config.WHISPER_MODEL and isinstance(stt["duration_ms"], int)
+    assert stt["model"] == config.WHISPER_MODEL and stt["duration_ms"] == 800
     [model] = named(sent, "model_service_call")
     assert model["purpose"] == "verify" and model["outcome"] == "ok"
-    assert model["liveness_model"] == "aasist-test" and isinstance(model["duration_ms"], int)
+    assert model["liveness_model"] == "aasist-test" and model["duration_ms"] == 1500
 
 
 def test_a_model_service_outage_is_recorded_as_a_call_and_an_outage(sent, voice_check):
@@ -418,6 +438,14 @@ def test_a_paused_part_is_recorded_as_a_503_on_purpose(sent, client, monkeypatch
     assert named(sent, "service_unavailable") == [{"part": "paused_voice_checks", "path": "/api/challenge"}]
 
 
+def test_a_missing_setting_is_told_apart_from_a_service_thats_down(sent, voice_check):
+    voice_check.embedder.error = IdentityUnavailable("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
+
+    assert voice_check().status_code == 503
+
+    assert named(sent, "service_unavailable") == [{"part": "not_configured", "path": "/api/verify"}]
+
+
 def test_email_not_set_up_is_recorded_as_an_outage(sent, client, monkeypatch):
     monkeypatch.setattr(config, "EMAIL_VERIFICATION_REQUIRED", True)
     response = client.post(
@@ -426,7 +454,8 @@ def test_email_not_set_up_is_recorded_as_an_outage(sent, client, monkeypatch):
     )
 
     assert response.status_code == 503
-    assert named(sent, "service_unavailable") == [{"part": "email", "path": "/api/auth/signup"}]
+    # Not set up at all: a missing setting, not an email outage.
+    assert named(sent, "service_unavailable") == [{"part": "not_configured", "path": "/api/auth/signup"}]
 
 
 # --- Emails ----------------------------------------------------------------------
@@ -506,7 +535,7 @@ def test_a_missing_client_address_is_recorded(sent, monkeypatch):
 
     assert client_address.client_address(request) is None
 
-    assert named(sent, "client_address_missing") == [{"source": "cf-connecting-ip"}]
+    assert named(sent, "client_address_missing") == [{"header_source": "cf-connecting-ip"}]
 
 
 def test_a_security_event_the_database_didnt_save_is_recorded(sent, monkeypatch):
