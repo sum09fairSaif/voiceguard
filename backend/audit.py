@@ -9,6 +9,11 @@ Only a fixed set of fields can be recorded: the event's name, a keyed hash of
 the user id and a short reason word. No email, IP address, token, password,
 audio, passage or score can be passed in. Recording never fails a request: a
 problem is logged as `audit_not_recorded` and the request carries on.
+
+Some events also carry details for the dashboards (#278), such as how long a
+voice check took and which of its checks passed. Those go to PostHog only,
+never into `audit_events`, and only the fields listed in DETAILS, with plain
+values (see clean_fields), are sent.
 """
 
 import hashlib
@@ -63,6 +68,49 @@ EVENTS = frozenset(
         "switch_resumed",
     }
 )
+
+# Extra fields an event may carry to PostHog (never to `audit_events`), #278.
+# Anything not listed here is dropped before sending. Never a score: a voice
+# check says which checks passed, not by how much.
+_VOICE_CHECK_DETAILS = frozenset(
+    {
+        "seconds",  # server time from upload to decision
+        "words_passed",
+        "voice_passed",  # None when the account has no Voice ID yet
+        "liveness_passed",  # likewise
+        "attempts_left",
+        "paused",  # this rejection paused voice checks
+        "format",  # file type, e.g. webm
+        "bytes",
+        "speech_seconds",  # seconds loud enough to be voice (model service)
+        "clipped_share",  # share of samples cut off at full volume, 0 to 1
+    }
+)
+DETAILS: dict[str, frozenset[str]] = {
+    "voice_check_approved": _VOICE_CHECK_DETAILS,
+    "voice_check_rejected": _VOICE_CHECK_DETAILS,
+    "voice_check_incomplete": _VOICE_CHECK_DETAILS,
+}
+
+# The longest text value sent: a word like "webm" or "unavailable", never
+# free text.
+MAX_TEXT = 40
+
+
+def clean_fields(fields: dict | None, allowed: frozenset[str]) -> dict:
+    """Only the allowed names, and only plain values: True/False, a number, a
+    short word or None. Anything else is dropped, so nothing unexpected (a
+    dict, a long string, an object) can reach PostHog by mistake."""
+    kept = {}
+    for name, value in (fields or {}).items():
+        if name not in allowed:
+            continue
+        plain = value is None or isinstance(value, bool | int | float)
+        short_word = isinstance(value, str) and len(value) <= MAX_TEXT
+        if plain or short_word:
+            kept[name] = value
+    return kept
+
 
 # What a user sees of their own record (GET /api/activity): each event's name
 # and time, never its reason (for a voice check, that says which check
@@ -135,7 +183,10 @@ def hashed(user_id: str | None) -> str | None:
     return hmac.new(_hash_key(), str(user_id).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
 
-def _send_to_posthog(event: str, user: str | None, reason: str | None) -> None:
+def _send_to_posthog(event: str, user: str | None, reason: str | None, extra: dict | None = None) -> None:
+    # `extra` has already been through clean_fields; it can't replace the
+    # source.
+    properties = {"reason": reason, **(extra or {}), "source": "backend"}
     try:
         _http.post(
             f"{config.POSTHOG_HOST.rstrip('/')}/capture/",
@@ -143,7 +194,7 @@ def _send_to_posthog(event: str, user: str | None, reason: str | None) -> None:
                 "api_key": config.POSTHOG_API_KEY,
                 "event": event,
                 "distinct_id": user or "anonymous",
-                "properties": {"reason": reason, "source": "backend"},
+                "properties": properties,
             },
         ).raise_for_status()
     except Exception as exc:  # noqa: BLE001  any PostHog trouble is only logged
@@ -174,14 +225,14 @@ def _send_queued() -> None:
             _queue.task_done()
 
 
-def _enqueue(event: str, user: str | None, reason: str | None) -> None:
+def _enqueue(event: str, user: str | None, reason: str | None, extra: dict | None = None) -> None:
     global _worker, _dropped
     with _worker_lock:
         if _worker is None or not _worker.is_alive():
             _worker = threading.Thread(target=_send_queued, name="posthog", daemon=True)
             _worker.start()
     try:
-        _queue.put_nowait((event, user, reason))
+        _queue.put_nowait((event, user, reason, extra))
     except queue.Full:
         _dropped += 1
         _count_not_delivered()
@@ -222,10 +273,11 @@ def recent_events(user_id: str, limit: int = ACTIVITY_LIMIT) -> list[dict]:
     return list(cursor)
 
 
-def track(event: str, user_id: str | None = None, reason: str | None = None) -> bool:
+def track(event: str, user_id: str | None = None, reason: str | None = None, details: dict | None = None) -> bool:
     """Record one security event. Never raises. True if it was saved in our
     own collection (routes ignore this; a script can say so when it wasn't).
-    PostHog is tried separately, in the background: see not_delivered()."""
+    PostHog is tried separately, in the background: see not_delivered().
+    `details` go to PostHog only, filtered by DETAILS."""
     if event not in EVENTS:
         logger.error("audit_not_recorded where=unknown_event event=%s", event)
         return False
@@ -251,7 +303,7 @@ def track(event: str, user_id: str | None = None, reason: str | None = None) -> 
         saved = False
     if config.POSTHOG_API_KEY:
         try:
-            _enqueue(event, user, reason)
+            _enqueue(event, user, reason, clean_fields(details, DETAILS.get(event, frozenset())))
         except Exception as exc:  # noqa: BLE001
             _count_not_delivered()
             logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)

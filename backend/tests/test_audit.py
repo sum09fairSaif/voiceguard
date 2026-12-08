@@ -89,7 +89,7 @@ def test_with_a_key_the_same_event_goes_to_posthog_in_the_background(monkeypatch
 
     track("voice_check_rejected", "u1", reason="voice")
 
-    assert sent == [("voice_check_rejected", hashed("u1"), "voice")]
+    assert sent == [("voice_check_rejected", hashed("u1"), "voice", {})]
 
 
 def test_the_posthog_payload_holds_no_personal_data(monkeypatch):
@@ -142,7 +142,7 @@ def test_queued_events_are_sent_by_the_background_thread(monkeypatch):
     audit._enqueue("signup", hashed("u1"), None)
 
     assert delivered.wait(2)
-    assert sent == [("signup", hashed("u1"), None)]
+    assert sent == [("signup", hashed("u1"), None, None)]
 
 
 def test_a_full_queue_drops_events_with_a_log_line_instead_of_growing(monkeypatch, caplog):
@@ -243,3 +243,68 @@ def test_a_lockout_is_recorded(client, audit_events):
 
 def test_every_event_name_is_one_the_record_accepts():
     assert {"signup", "login_succeeded", "login_failed", "login_locked", "logout"} <= EVENTS
+
+
+# Details for the dashboards (#278): PostHog only, allowlisted, plain values.
+
+
+def test_details_go_to_posthog_but_never_into_the_record(monkeypatch, audit_events):
+    sent = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+
+    track("voice_check_rejected", "u1", reason="liveness", details={"seconds": 2.5, "liveness_passed": False})
+
+    assert sent == [("voice_check_rejected", hashed("u1"), "liveness", {"seconds": 2.5, "liveness_passed": False})]
+    (record,) = audit_events.find({}, {"_id": 0})
+    assert set(record) == {"at", "event", "user", "reason", "expires_at"}
+
+
+def test_details_not_on_the_events_list_are_dropped(monkeypatch):
+    sent = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+
+    track("voice_check_approved", "u1", details={"seconds": 1.0, "liveness_score": 1.4, "email": "sam@example.com"})
+    track("login_failed", "u1", reason="wrong_password", details={"seconds": 1.0})
+
+    assert sent[0][3] == {"seconds": 1.0}
+    assert sent[1][3] == {}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"nested": 1}, ["a"], "x" * 41, b"bytes", object()],
+)
+def test_only_plain_values_are_kept(value):
+    assert audit.clean_fields({"format": value}, frozenset({"format"})) == {}
+
+
+@pytest.mark.parametrize("value", [None, True, 0, 2.5, "webm", "x" * 40])
+def test_plain_values_pass(value):
+    assert audit.clean_fields({"format": value}, frozenset({"format"})) == {"format": value}
+
+
+def test_details_never_replace_the_source(monkeypatch):
+    posted = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit._http, "post", lambda url, json: posted.update(json=json) or Response())
+
+    audit._send_to_posthog("voice_check_approved", hashed("u1"), None, {"seconds": 1.5, "source": "frontend"})
+
+    assert posted["json"]["properties"] == {"reason": None, "seconds": 1.5, "source": "backend"}
+
+
+def test_without_a_key_details_are_not_sent_either(monkeypatch):
+    sent = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "")
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+
+    track("voice_check_approved", "u1", details={"seconds": 1.0})
+
+    assert sent == []
