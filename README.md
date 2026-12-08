@@ -69,9 +69,11 @@ as soon as the voiceprint is built or the checks have run.
   in seconds without a redeploy (`backend/scripts/switch.py`); see the
   [runbook](docs/runbook.md) for what to do when something goes wrong.
 - **Security events and uptime:** sign-ups, sign-ins, lockouts, enrollment,
-  voice-check decisions, password resets and sign-outs are recorded for 30 days without personal
-  data (user ids hashed with a server key, no emails, addresses or scores), and also sent to
-  PostHog when `POSTHOG_API_KEY` is set. An outside monitor (UptimeRobot)
+  voice-check decisions, password resets, Voice ID recovery and replacement,
+  account deletions, sign-outs, rate-limit hits and pause-switch changes are
+  recorded for 30 days without personal data (user ids hashed with a server
+  key, no emails, addresses or scores), and also sent to PostHog when
+  `POSTHOG_API_KEY` is set. An outside monitor (UptimeRobot)
   checks `/health` every 5 minutes and emails an alert when it stops
   answering; a scheduled GitHub check also opens an "API is down" issue (see
   the [runbook](docs/runbook.md)).
@@ -81,18 +83,34 @@ as soon as the voiceprint is built or the checks have run.
   loaded from PostHog, and nothing at all when the browser sends Do Not Track
   or Global Privacy Control. The app's privacy note (`/privacy`) says what's
   kept and for how long.
+- **Your own account (#219, #221):** after a passed voice check, Home shows
+  the account and its last sign-in; **Activity** lists the account's own
+  security events from the last 30 days (what happened and when, never which
+  check failed), marking the ones worth a look, such as a wrong password or a
+  replaced Voice ID; **Settings** can change the password, replace the Voice
+  ID and delete the account.
+- **Delete your account (#253):** from Settings, with the password typed
+  again. The voiceprint, every record kept for the account and the account
+  itself are deleted, every session ends, and the owner is emailed (best
+  effort: the deletion still goes ahead if the email can't be sent). What
+  stays: the security events (coded id only), until they expire after 30
+  days; rate-limit counts for the account, until their time window ends (at
+  most a day); and a passage asked for at the very moment of deletion, until
+  it expires two minutes later.
 - **Abuse limits:** limits per client and per account on every route, so one
-  sender is stopped without affecting anyone else. 5 wrong passwords within
+  sender is stopped without affecting anyone else. Client addresses and email
+  addresses are kept only as a hash made with a server key (#254, #270). 5 wrong passwords within
   15 minutes lock that client out of the account for 30 minutes (20 from
   everyone together lock it for everyone), and a daily budget caps the paid
   speech-to-text calls, from voice checks and enrollment alike.
-- **Fallback (#20):** after 3 rejected voice checks within 30 minutes, voice
-  checks pause for 30 minutes, and the person can record a new Voice ID: a
-  6-digit code is emailed to the account's own address, and that session may
-  then record for 30 minutes. The old Voice ID works until the new one is
-  complete. The code never opens the account: once the new Voice ID is saved,
-  every session ends, the owner is emailed, and they sign in and pass a voice
-  check with it.
+- **Fallback (#20) and replacing a Voice ID (#252):** after 3 rejected voice
+  checks within 30 minutes, voice checks pause for 30 minutes, and the person
+  can record a new Voice ID: a 6-digit code is emailed to the account's own
+  address, and that session may then record for 30 minutes. Someone who can
+  still pass the voice check can do the same from Settings. The old Voice ID
+  works until the new one is complete. The code never opens the account: once
+  the new Voice ID is saved, every session ends, the owner is emailed (best
+  effort), and they sign in and pass a voice check with it.
 
 ## Project status
 
@@ -108,20 +126,33 @@ Each row is a user story (see the
 | #15 Content check | ✅ Done (OpenAI Whisper) | — |
 | #10 Enroll voice profile | ✅ Done | ✅ Enrollment screens (after signup, or after sign-in until enrolled) |
 | #16 Identity check | ✅ Done (SpeechBrain ECAPA) | — |
-| #17 Liveness / anti-spoof check | 🟡 First model live (AASIST, fine-tuned); about 1 fake in 4 still passes | — |
+| #17 Liveness / anti-spoof check | 🟡 XLS-R + AASIST model live (#231); checking it in the deployed app with each team member, and against voice clones, is still open | — |
 | #18 Combine the three checks | ✅ All three must pass; liveness can veto | — |
 | #19 Result screen with retry | ✅ Counts failed checks; pauses them after 3 | ✅ Done (shows attempts left and the pause) |
 | #20 Account recovery (email code) | ✅ Email code, then a new Voice ID replaces the old one | ✅ Offered once voice checks pause; code screen, then recording |
+| #103 Welcome screen | — | ✅ Done |
+| #109 Forgot / reset password | ✅ Single-use emailed link | ✅ Done |
+| #110 Verify email at signup | ✅ Emailed code (on in the live app; a switch, off by default locally) | ✅ Done |
+| #153 Session only after the voice check | ✅ Password alone gives a limited token | ✅ Done |
+| #159 Sign out, ending the session on the server | ✅ Done | ✅ Done |
+| #219 Home and Settings | ✅ Account summary | ✅ Done |
+| #221 Activity screen | ✅ The account's own security events | ✅ Done |
+| #252 Replace your Voice ID from Settings | ✅ Done | ✅ Done |
+| #253 Delete your account from Settings | ✅ Done | ✅ Done |
 
 An enrolled user who reads the passage live in their own voice is approved.
 A recording that doesn't sound like a live voice is rejected even when the
 voice matches. Without a voiceprint, a correct reading ends as
 **"Almost there" (incomplete)**: only the words could be checked.
 
-The liveness model is a first version, so treat it as a speed bump for now,
-not a guarantee: on held-out test data, about 1 fake in 4 still gets through
-(In-the-Wild error rate 22.4%, against 32.2% for the best public checkpoint).
-Training tools and results are in [ml/liveness/README.md](ml/liveness/README.md).
+Treat the liveness check as a strong speed bump, not a guarantee. The model
+in use (`aasist-xlsr-tune`, XLS-R + AASIST fine-tuned by the team) has a 9.8%
+equal error rate on In-the-Wild, a deepfake set it never trained on; at the
+threshold the app uses, 14.4% of those deepfakes still pass. On the team's own
+recordings, on the two speakers its threshold wasn't chosen on, it rejected 1
+of 20 live reads and let through 1 of 6 replays. It hasn't been tested against
+voice clones of our own voices. Training tools and results are in
+[ml/liveness/README.md](ml/liveness/README.md).
 
 ## Demo
 
@@ -134,18 +165,24 @@ link it creates on its own line here. GitHub shows that as a video player. -->
 
 ## How to use it
 
-1. Open the [live app](https://app.get-voiceguard.tech/) and create an account (or sign in, if you already have one).
-2. Read the sentence on screen aloud (for example "The sleepy tiger polished the rusty lantern near the bridge."): tap the microphone, read, tap again to stop, then **Submit**.
-3. The result screen shows whether the words and voice matched. Each phrase can be used once and expires after two minutes; **New phrase** gets another.
+1. **New account:** open the [live app](https://app.get-voiceguard.tech/), create an account, then enter the 6-digit code emailed to you.
+2. Set up your Voice ID straight away: read three short sentences aloud. You have 30 minutes from confirming your email to do this. (Already have an account? Skip to step 3: signing in sends no code.)
+3. Each sign-in: enter your password, then read the sentence on screen aloud (for example "The sleepy tiger polished the rusty lantern near the bridge."): tap the microphone, read, tap again to stop, then **Submit**. Each phrase can be used once and expires after two minutes; **New phrase** gets another.
+4. The result screen says whether you're verified, and how many tries are left if not (not which check failed). Once verified, you're on Home, with **Activity** and **Settings** in the tab bar.
 
 You can also call the API directly. For example, with `curl`:
 
 ```bash
 API=https://api.get-voiceguard.tech
 
-# Create an account. The response includes an access token.
+# Create an account. The live API has email verification on, so this answers
+# 202 with no token and emails a 6-digit code (with it off: a token right away).
 curl -X POST $API/api/auth/signup -H "Content-Type: application/json" \
-  -d '{"full_name": "Alex Morgan", "email": "alex@example.com", "password": "a-long-password"}'
+  -d '{"full_name": "Alex Morgan", "email": "alex@example.com", "password": "violet-harbor-lamp-quietly"}'
+
+# Confirm the email with that code. The response includes an access token.
+curl -X POST $API/api/auth/email/verify -H "Content-Type: application/json" \
+  -d '{"email": "alex@example.com", "code": "123456"}'
 
 # Get a passage to read (use the access_token from above).
 curl -X POST $API/api/challenge -H "Authorization: Bearer <access_token>"
@@ -154,8 +191,9 @@ curl -X POST $API/api/challenge -H "Authorization: Bearer <access_token>"
 # Send a recording of the passage being read.
 curl -X POST $API/api/verify -H "Authorization: Bearer <access_token>" \
   -F attempt_id=<attempt_id> -F "audio=@attempt.webm;type=audio/webm"
-# -> {"decision": "incomplete", "content": {"passed": true, "matched": 6, "total": 6, ...},
-#     "identity": "not_enrolled", "liveness": "not_checked", ...}
+# -> {"decision": "incomplete", "reason": "...", "content": null, "identity": null,
+#     "liveness": null, "attempts_left": ..., ...}
+# (content, identity and liveness are filled in only with VERIFY_CHECK_DETAILS=true)
 ```
 
 ### API endpoints
@@ -169,16 +207,21 @@ curl -X POST $API/api/verify -H "Authorization: Bearer <access_token>" \
 | POST | `/api/auth/login` | Sign in with email and password; returns a limited token; locks for 30 min after 5 wrong tries within 15 min | No |
 | POST | `/api/auth/logout` | Sign out: ends this sign-in on the server, so its limited and voice-verified tokens both stop working (204) | Any token |
 | POST | `/api/auth/password-reset` | Forgot password: emails a single-use reset link (30 min) if the address has an account. Always the same answer (202), account or not; 3 requests per address per hour, 30 from everyone | No |
+| POST | `/api/auth/password-reset/check` | Whether a reset link still works, without using it up (204, or 400 if it can't be used) | No (the link) |
 | POST | `/api/auth/password-reset/confirm` | Set a new password with the link's token (same rules as signup; 400 if the link expired or was used). Clears the sign-in lockout and ends every session the account had (204); then sign in | No (the link) |
 | POST | `/api/challenge` | Get a fresh, single-use passage to read (expires in 2 min); 423 while voice checks are paused | Limited token |
 | POST | `/api/verify` | Send a recording of the passage; runs the checks and returns the decision, `attempts_left` and `fallback_required`, plus a voice-verified `access_token` (15 min) when approved; 423 while voice checks are paused. Each check's outcome (`content`, `identity`, `liveness`) and a reason naming the failed check only while `VERIFY_CHECK_DETAILS` is on; off, those are `null` and the reason is general | Limited token |
 | GET | `/api/enroll` | Enrollment progress, a sentence to read for the next sample, and whether this session may enroll (`can_enroll`) | Limited token |
 | POST | `/api/enroll/samples` | Add one voice sample (it must hold every word of the sentence, in order, sound live, and match the earlier samples); the voiceprint is built after 3 good ones. Only the signup session, within 30 min of creating the account, or the session that confirmed the email, within 30 min of confirming; never before the email is confirmed (when verification is on); until 2026-11-16 00:00 ET, accounts made before this rule may also enroll after signing in (403 otherwise) | Signup token (or sign-in token during the grace period) |
 | DELETE | `/api/enroll/samples` | Start enrollment over | Limited token |
+| POST | `/api/recovery/code` | Email a 6-digit code to replace the Voice ID (202): from Settings with a voice-verified token, or with a limited token while voice checks are paused (409 otherwise, or with no Voice ID yet) | Limited token (paused) or voice-verified token |
+| POST | `/api/recovery/verify` | Confirm the code: this session may record a new Voice ID for 30 minutes (through `/api/enroll/samples`). Only in the session that asked for it; a wrong, used or expired code all get the same 400 | Same as above |
 | GET | `/api/me` | The account summary (name, email, dates, previous sign-in); 403 with a limited token | Voice-verified token |
+| GET | `/api/activity` | The account's own security events from the last 30 days, newest first (at most 50): what happened and when, never why | Voice-verified token |
+| DELETE | `/api/account` | Delete the account and everything kept for it (except the records that expire on their own, see [Key features](#key-features)), with the password typed again (`{"password": ...}`); 400 for a wrong one, which counts towards the sign-in lockout. Ends every session and emails the owner (best effort) | Voice-verified token |
 
 **Email verification (#110)** is behind the `EMAIL_VERIFICATION_REQUIRED`
-switch, off until the "check your email" screen is live. When on, an account
+switch: on in the live app, off by default (so locally, unless you set it). When on, an account
 can't set up Voice ID, get a passage or run a voice check (403) until its
 email is confirmed. The session that confirms may enroll for 30 minutes
 afterwards. Unconfirmed accounts are deleted after 24 hours. Accounts made
@@ -194,8 +237,8 @@ A password alone gives a **limited token**: it can only start the voice check.
 Only an approved voice check (words, voice and liveness) gives a
 **voice-verified token**, the only kind that opens the account. Both belong
 to one sign-in session; signing out ends the session on the server, so a
-copied token stops working too. A password reset ends every session
-of the account the same way.
+copied token stops working too. A password reset, replacing the Voice ID
+or deleting the account ends every session of the account the same way.
 
 The token travels in a cookie marked **HttpOnly** (no script on the page can
 read the cookie), **Secure** and
@@ -223,7 +266,9 @@ local server with `DOCS_ENABLED=true` (they're off on the live API).
 | Voiceprints | MongoDB, encrypted with Fernet, one per user |
 | Content check | OpenAI Whisper (hosted API, `whisper-1`) |
 | Identity check | SpeechBrain ECAPA, in a separate model service on Hugging Face Spaces |
-| Liveness check | AASIST, fine-tuned on public spoofing datasets (training in `ml/liveness/`, on Kaggle's free GPUs); runs in the same model service |
+| Liveness check | XLS-R + AASIST, fine-tuned by the team on public spoofing datasets and replays (training in `ml/liveness/`, on Kaggle's free GPUs); runs in the same model service |
+| Email | Resend (confirmation codes, reset links, recovery codes and notices) |
+| Monitoring | PostHog (security events, analytics), UptimeRobot (down alerts) |
 | Hosting | Vercel (frontend), Render (backend), Hugging Face Spaces (model service) |
 | CI/CD | GitHub Actions (lint, tests and build on every PR); Vercel and Render deploy `main` automatically |
 
@@ -236,10 +281,11 @@ flowchart LR
     B["Browser<br/>React app on Vercel"] -->|HTTPS + sign-in token| API["Backend<br/>FastAPI on Render"]
     API --> DB[("MongoDB Atlas<br/>accounts, passages,<br/>encrypted voiceprints")]
     API -->|recording| W["OpenAI Whisper<br/>speech to text"]
-    API -->|recording| M["Model service<br/>SpeechBrain ECAPA<br/>on Hugging Face"]
+    API -->|recording| M["Model service<br/>ECAPA (identity) and<br/>XLS-R + AASIST (liveness)<br/>on Hugging Face"]
+    API -->|codes and notices| E["Resend<br/>email"]
 ```
 
-The model service runs separately because the voice model needs PyTorch,
+The model service runs separately because the voice models need PyTorch,
 which is too large for the backend's free Render instance.
 
 The original design diagram, showing the full planned system including
@@ -253,11 +299,12 @@ voiceprints in MongoDB):
 ```
 backend/        FastAPI app: accounts, passages, voice checks, enrollment
   routers/      one file per group of endpoints
+  scripts/      team tools: pause switches, one-off cleanups, test emails
   tests/        pytest tests (run against a fake in-memory database)
 frontend/       React + TypeScript app (Vite)
 model-service/  voice-embedding service, deployed as a Hugging Face Space
 ml/liveness/    liveness model: datasets, preprocessing, training and scoring
-docs/           architecture diagram and screenshots
+docs/           security controls, runbook, architecture diagram
 .github/        CI workflow and pull request template
 LICENSE         MIT license
 ```
@@ -389,6 +436,11 @@ runs the tests, lint and the frontend build on every pull request.
 - **Kaggle:** free GPUs for training the liveness model (not needed to run the app)
 - **Vercel:** frontend hosting
 - **Render:** backend hosting
+- **Resend:** sending email
+- **PostHog:** security event dashboards and browser analytics (optional)
+- **UptimeRobot:** down alerts for the API
+- **Name.com:** the `get-voiceguard.tech` domain
+- **Cloudflare:** DNS for the domain, in front of the API
 
 ## Top risks and mitigations
 
@@ -416,7 +468,8 @@ as an issue from the [user story or bug report templates](.github/ISSUE_TEMPLATE
 
 More detail on each part:
 [backend](backend/README.md) · [frontend](frontend/README.md) ·
-[model service](model-service/README.md) · [liveness model](ml/liveness/README.md)
+[model service](model-service/README.md) · [liveness model](ml/liveness/README.md) ·
+[security controls](docs/security.md) · [runbook](docs/runbook.md)
 
 ## Team and mentors
 
