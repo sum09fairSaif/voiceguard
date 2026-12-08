@@ -9,12 +9,22 @@ Only a fixed set of fields can be recorded: the event's name, a keyed hash of
 the user id and a short reason word. No email, IP address, token, password,
 audio, passage or score can be passed in. Recording never fails a request: a
 problem is logged as `audit_not_recorded` and the request carries on.
+
+Operational events (#278), recorded with measure(), say how the outside
+services, emails and voice checks behave: outcomes, timings, outages and
+health warnings. They go to PostHog only: they aren't security events, so
+they're never saved in `audit_events` or shown to users. A voice check's
+security event also carries extra detail to PostHog only (track()'s
+`details`). Both take only the fields listed in FIELD_KINDS, each a yes/no,
+a number or a short code word, so an email, address, token, transcript or
+score can't be passed in.
 """
 
 import hashlib
 import hmac
 import logging
 import queue
+import re
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -63,6 +73,97 @@ EVENTS = frozenset(
         "switch_resumed",
     }
 )
+
+# Operational events (#278), PostHog only (see measure()), and the fields
+# each may carry. Each field's kind is checked when it's recorded (see
+# FIELD_KINDS).
+MEASURES = {
+    # Once when the API starts, with the deployed commit ("local" off Render).
+    "api_started": {"version"},
+    # One per paid speech-to-text call and per model-service call, for a
+    # voice check ("verify") or an enrollment sample ("enroll"): ok,
+    # unreadable (the recording, not the service) or unavailable.
+    "speech_to_text_call": {"purpose", "outcome", "duration_ms", "model", "format"},
+    "model_service_call": {"purpose", "outcome", "duration_ms", "liveness_model"},
+    # A 503 the user saw, and which part was down: speech_to_text,
+    # voice_model, email, transcription_budget, not_configured or database.
+    "service_unavailable": {"part", "path"},
+    # Every email: what it was for, and, when it didn't go, why.
+    "email_sent": {"purpose"},
+    "email_not_sent": {"purpose", "reason"},
+    # Health warnings, each at most once per HEALTH_EVERY_SECONDS.
+    "switch_unreadable": {"switch", "error"},
+    "client_address_missing": {"source"},
+    "audit_not_recorded": {"where", "error", "event"},
+    # A voice check refused before it ran, and why: expired, used, replaced
+    # (a newer passage was asked for), not_found or unknown (challenges.py).
+    "passage_refused": {"reason"},
+    # A signed-in request refused, and why: expired, invalid, ended (signed
+    # out, or a reset or new Voice ID ended it), account_gone, outdated (a
+    # voice check against a Voice ID replaced while it ran) or other_site (a
+    # change asked for from a page that isn't ours).
+    "session_refused": {"reason", "path"},
+}
+# The extra detail a voice check's security event sends to PostHog (track()'s
+# `details`). Never a score: only whether each check passed.
+VOICE_CHECK_DETAILS = frozenset(
+    {
+        "duration_ms",
+        "words_passed",
+        "voice_passed",
+        "liveness_passed",
+        "attempts_left",
+        "paused",
+        "recording_kb",
+        "format",
+        "speech_seconds",
+        "clipped_share",
+        "liveness_model",
+    }
+)
+# What kind of value each field holds: a yes/no ("flag"), a whole number of
+# 0 or more ("count"), a number ("measure"), or a short code word ("word":
+# letters, digits and _ . / : -, so an email address with its @, a sentence
+# or a transcript can't pass as one).
+FIELD_KINDS = {
+    "version": "word",
+    "purpose": "word",
+    "outcome": "word",
+    "duration_ms": "count",
+    "model": "word",
+    "format": "word",
+    "liveness_model": "word",
+    "part": "word",
+    "path": "word",
+    "reason": "word",
+    "switch": "word",
+    "error": "word",
+    "source": "word",
+    "where": "word",
+    "event": "word",
+    "words_passed": "flag",
+    "voice_passed": "flag",
+    "liveness_passed": "flag",
+    "attempts_left": "count",
+    "paused": "flag",
+    "recording_kb": "count",
+    "speech_seconds": "measure",
+    "clipped_share": "measure",
+}
+_WORD = re.compile(r"[A-Za-z0-9_./:-]{1,64}")
+# A health warning can come with every request (the database is down, say),
+# so each one, per kind and detail, goes at most this often.
+HEALTH_EVERY_SECONDS = 600
+HEALTH_WARNINGS = frozenset({"switch_unreadable", "client_address_missing", "audit_not_recorded"})
+_last_warned: dict[tuple, float] = {}
+_last_warned_lock = threading.Lock()
+# Events anyone can cause in a flood, some before any rate limit applies (a
+# request from another site, a made-up token): each kind goes at most
+# BURST_LIMIT times a minute, so a flood can't fill the PostHog queue and
+# push out the security events.
+BURST_LIMIT = 60
+BURSTY = frozenset({"session_refused", "passage_refused", "service_unavailable"})
+_burst: dict[tuple, tuple[int, int]] = {}  # kind -> (minute, count)
 
 # What a user sees of their own record (GET /api/activity): each event's name
 # and time, never its reason (for a voice check, that says which check
@@ -135,7 +236,7 @@ def hashed(user_id: str | None) -> str | None:
     return hmac.new(_hash_key(), str(user_id).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
 
 
-def _send_to_posthog(event: str, user: str | None, reason: str | None) -> None:
+def _send_to_posthog(event: str, user: str | None, properties: dict) -> None:
     try:
         _http.post(
             f"{config.POSTHOG_HOST.rstrip('/')}/capture/",
@@ -143,7 +244,7 @@ def _send_to_posthog(event: str, user: str | None, reason: str | None) -> None:
                 "api_key": config.POSTHOG_API_KEY,
                 "event": event,
                 "distinct_id": user or "anonymous",
-                "properties": {"reason": reason, "source": "backend"},
+                "properties": {**properties, "source": "backend"},
             },
         ).raise_for_status()
     except Exception as exc:  # noqa: BLE001  any PostHog trouble is only logged
@@ -174,14 +275,14 @@ def _send_queued() -> None:
             _queue.task_done()
 
 
-def _enqueue(event: str, user: str | None, reason: str | None) -> None:
+def _enqueue(event: str, user: str | None, properties: dict) -> None:
     global _worker, _dropped
     with _worker_lock:
         if _worker is None or not _worker.is_alive():
             _worker = threading.Thread(target=_send_queued, name="posthog", daemon=True)
             _worker.start()
     try:
-        _queue.put_nowait((event, user, reason))
+        _queue.put_nowait((event, user, properties))
     except queue.Full:
         _dropped += 1
         _count_not_delivered()
@@ -222,10 +323,12 @@ def recent_events(user_id: str, limit: int = ACTIVITY_LIMIT) -> list[dict]:
     return list(cursor)
 
 
-def track(event: str, user_id: str | None = None, reason: str | None = None) -> bool:
+def track(event: str, user_id: str | None = None, reason: str | None = None, details: dict | None = None) -> bool:
     """Record one security event. Never raises. True if it was saved in our
     own collection (routes ignore this; a script can say so when it wasn't).
-    PostHog is tried separately, in the background: see not_delivered()."""
+    PostHog is tried separately, in the background: see not_delivered().
+    `details`, for a voice check's events only, goes to PostHog only (see
+    VOICE_CHECK_DETAILS); our own record keeps its fixed fields."""
     if event not in EVENTS:
         logger.error("audit_not_recorded where=unknown_event event=%s", event)
         return False
@@ -249,10 +352,91 @@ def track(event: str, user_id: str | None = None, reason: str | None = None) -> 
     except Exception as exc:  # noqa: BLE001  recording must never fail the request
         logger.warning("audit_not_recorded where=database event=%s reason=%s", event, type(exc).__name__)
         saved = False
+        # PostHog may still work when our database doesn't: that's when the
+        # dashboard most needs to know.
+        measure("audit_not_recorded", where="database", error=type(exc).__name__, event=event)
     if config.POSTHOG_API_KEY:
         try:
-            _enqueue(event, user, reason)
+            properties = {"reason": reason}
+            if details and event.startswith("voice_check_"):
+                properties.update(_checked(event, details, VOICE_CHECK_DETAILS))
+            _enqueue(event, user, properties)
         except Exception as exc:  # noqa: BLE001
             _count_not_delivered()
             logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)
     return saved
+
+
+def measure(event: str, user_id: str | None = None, /, **fields) -> None:
+    """Record one operational event (#278): PostHog only, in the background,
+    never in our own collection. Never raises and never waits. Only the
+    fields MEASURES lists for the event are sent, each of its kind (see
+    FIELD_KINDS); anything else is dropped with a log line. Nothing is sent
+    without a PostHog key. A health warning goes at most once per
+    HEALTH_EVERY_SECONDS for each kind of problem."""
+    try:
+        if event not in MEASURES:
+            logger.error("audit_not_recorded where=unknown_event event=%s", event)
+            return
+        if not config.POSTHOG_API_KEY:
+            return
+        properties = _checked(event, fields, MEASURES[event])
+        if event in HEALTH_WARNINGS and not _first_in_a_while((event, *sorted(properties.items()))):
+            return
+        # Per kind, not per path: a flood could use a new path each time.
+        if event in BURSTY and not _within_burst((event, properties.get("reason"), properties.get("part"))):
+            return
+        _enqueue(event, hashed(user_id), properties)
+    except Exception as exc:  # noqa: BLE001  recording must never fail the request
+        _count_not_delivered()
+        logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)
+
+
+def _checked(event: str, fields: dict, allowed: frozenset | set) -> dict:
+    """The fields that are allowed for `event` and hold the right kind of
+    value. One that isn't is dropped and logged by name only: its value could
+    be the very thing that mustn't leave the server."""
+    kept = {}
+    for name, value in fields.items():
+        if name in allowed and _right_kind(FIELD_KINDS.get(name), value):
+            kept[name] = round(value, 3) if isinstance(value, float) else value
+        else:
+            logger.error("analytics_field_dropped event=%s field=%s", event, name)
+    return kept
+
+
+def _right_kind(kind: str | None, value: object) -> bool:
+    if value is None:
+        return True  # not known, e.g. no liveness check without a Voice ID
+    if kind == "flag":
+        return isinstance(value, bool)
+    # bool counts as an int in Python, but true/false isn't a number.
+    if kind == "count":
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    if kind == "measure":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "word":
+        return isinstance(value, str) and _WORD.fullmatch(value) is not None
+    return False
+
+
+def _within_burst(key: tuple) -> bool:
+    minute = int(time.monotonic() // 60)
+    with _last_warned_lock:
+        seen_minute, count = _burst.get(key, (minute, 0))
+        if seen_minute != minute:
+            count = 0
+        if count >= BURST_LIMIT:
+            return False
+        _burst[key] = (minute, count + 1)
+        return True
+
+
+def _first_in_a_while(key: tuple) -> bool:
+    now = time.monotonic()
+    with _last_warned_lock:
+        last = _last_warned.get(key)
+        if last is not None and now - last < HEALTH_EVERY_SECONDS:
+            return False
+        _last_warned[key] = now
+        return True

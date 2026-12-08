@@ -89,7 +89,7 @@ def test_with_a_key_the_same_event_goes_to_posthog_in_the_background(monkeypatch
 
     track("voice_check_rejected", "u1", reason="voice")
 
-    assert sent == [("voice_check_rejected", hashed("u1"), "voice")]
+    assert sent == [("voice_check_rejected", hashed("u1"), {"reason": "voice"})]
 
 
 def test_the_posthog_payload_holds_no_personal_data(monkeypatch):
@@ -106,7 +106,7 @@ def test_the_posthog_payload_holds_no_personal_data(monkeypatch):
 
     monkeypatch.setattr(audit._http, "post", fake_post)
 
-    audit._send_to_posthog("login_failed", hashed("u1"), "wrong_password")
+    audit._send_to_posthog("login_failed", hashed("u1"), {"reason": "wrong_password"})
 
     assert posted["url"] == "https://us.i.posthog.com/capture/"
     assert audit._http.timeout.read == 2.0
@@ -122,7 +122,7 @@ def test_a_posthog_failure_is_only_logged(monkeypatch, caplog):
 
     monkeypatch.setattr(audit._http, "post", unreachable)
 
-    audit._send_to_posthog("signup", None, None)  # no exception
+    audit._send_to_posthog("signup", None, {})  # no exception
 
     assert "audit_not_recorded where=posthog event=signup" in caplog.text
 
@@ -139,10 +139,10 @@ def test_queued_events_are_sent_by_the_background_thread(monkeypatch):
 
     monkeypatch.setattr(audit, "_send_to_posthog", fake_send)
 
-    audit._enqueue("signup", hashed("u1"), None)
+    audit._enqueue("signup", hashed("u1"), {})
 
     assert delivered.wait(2)
-    assert sent == [("signup", hashed("u1"), None)]
+    assert sent == [("signup", hashed("u1"), {})]
 
 
 def test_a_full_queue_drops_events_with_a_log_line_instead_of_growing(monkeypatch, caplog):
@@ -155,7 +155,7 @@ def test_a_full_queue_drops_events_with_a_log_line_instead_of_growing(monkeypatc
     monkeypatch.setattr(audit, "_worker", type("Busy", (), {"is_alive": lambda self: True})())
 
     for _ in range(5):
-        audit._enqueue("login_failed", None, "wrong_password")
+        audit._enqueue("login_failed", None, {"reason": "wrong_password"})
 
     assert small.qsize() == 2
     assert audit._dropped == 3
