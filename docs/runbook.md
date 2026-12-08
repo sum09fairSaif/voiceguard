@@ -32,6 +32,18 @@ Who is watching, and when, is in the team's own rota (not in this repo).
   | `audit_not_recorded` | A security event wasn't saved, or didn't reach PostHog |
   | `Server not configured` | A required setting is missing on the server |
 
+- **PostHog** (team project): the backend's events, without personal data
+  (#278). Worth checking:
+
+  | Event | Means |
+  |---|---|
+  | `api_started` | The API started; `version` is the deployed commit, so it shows whether Render runs the latest release |
+  | `service_unavailable` | A request got a 503 because a part was down; `part` says which (database, speech_to_text, model_service, email, budget, config) |
+  | `speech_to_text_call` / `model_service_call` | Each call's `outcome` and `seconds`: slow or failing outside services |
+  | `email_not_sent` | An email failed; `purpose` says which kind, `reason` why |
+  | `health_warning` | `kind` is `switch_unreadable`, `client_address_missing` or `audit_not_saved` (the same as the log lines above) |
+  | `session_refused` | Refused sessions by `reason`; a burst of `invalid` or `other_site` may be someone probing |
+
 - **The pause switches:** `python scripts/switch.py status` (see below).
 
 ## Pause switches

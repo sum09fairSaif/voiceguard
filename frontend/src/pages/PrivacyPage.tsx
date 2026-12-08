@@ -67,12 +67,17 @@ export function PrivacyPage() {
         <section className={styles.section} aria-labelledby="privacy-analytics">
           <h2 id="privacy-analytics">How the app is used</h2>
           <p>
-            Which pages are opened, a few named steps (signing up, setting up Voice ID, voice checks) and errors in the
-            app, so we can see where people get stuck. These go to PostHog, under the same coded id, and are kept for up
-            to a year. No clicks, screen recordings, form contents or scores.
+            Which pages are opened, a few named steps (signing up, setting up Voice ID, voice checks, with how long a
+            recording was), microphone problems and errors in the app, so we can see where people get stuck. These go to
+            PostHog, under the same coded id, and are kept for up to a year. No clicks, screen recordings, form contents
+            or scores. If your browser sends Do Not Track or Global Privacy Control, the app sends none of this.
           </p>
           <p>
-            If your browser sends Do Not Track or Global Privacy Control, none of this is collected.
+            Our server also sends PostHog, under the same coded id, how the service itself is doing: for each voice
+            check, which checks passed (never a score), how long it took and how the recording sounded (how much of it
+            was speech, its format and whether it was too loud), and how long our speech-to-text and voice model
+            services took. Like the security records, this comes from our server, so Do Not Track doesn’t change it.
+            Never the recording, what was said or your email.
           </p>
         </section>
 

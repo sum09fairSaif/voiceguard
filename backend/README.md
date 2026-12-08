@@ -78,6 +78,7 @@ ruff check .
 - `transcription.py` (OpenAI Whisper), `embedding.py` (model service) and
   `email_sender.py` (Resend): calls to outside services
 - `audit.py`: the security event record (and the optional PostHog feed)
+- `analytics.py`: the API's own health events, sent to PostHog only (#278)
 - `scripts/`: `switch.py` (pause switches, see the
   [runbook](../docs/runbook.md)), `clear_address_counters.py` (one-off, after
   #270), `send_test_email.py`, and `save_voiceprint.py` (dev tool to give a

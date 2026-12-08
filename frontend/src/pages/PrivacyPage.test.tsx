@@ -42,6 +42,19 @@ describe("Privacy note", () => {
     );
   });
 
+  it("says what the server sends about voice checks and never a score or the recording (#278)", () => {
+    renderPage();
+
+    const usage = screen.getByRole("region", { name: "How the app is used" });
+    expect(usage).toHaveTextContent(/which checks passed \(never a score\)/);
+    expect(usage).toHaveTextContent(/Never the recording, what was said or your email/);
+    expect(usage).toHaveTextContent(/microphone problems/);
+    // Do Not Track stops the app's part, not the server's: the note mustn't say otherwise.
+    expect(usage).toHaveTextContent(/the app sends none of this/);
+    expect(usage).toHaveTextContent(/Do Not Track doesn’t change it/);
+    expect(usage).not.toHaveTextContent(/none of this is collected/);
+  });
+
   it("says security notices are emailed too, best effort", () => {
     renderPage();
 
