@@ -368,3 +368,47 @@ def test_a_change_from_another_site_is_recorded(sent, client, monkeypatch, heade
         headers = {"Cookie": f"{session_cookie.cookie_name()}=x"}
     assert client.post("/api/auth/logout", headers=headers).status_code == 403
     assert _fields(sent, "session_refused") == [{"reason": reason}]
+
+
+# --- No field can carry personal data, a secret or a score --------------------
+
+# Words that would mean a field could carry personal data, a secret, the
+# recording or what was said, or a score. A field name is split into words, so
+# "user_email" or "liveness_score" is caught, but "clipped_share" isn't an "ip".
+FORBIDDEN_WORDS = {
+    "email",
+    "address",
+    "ip",
+    "password",
+    "token",
+    "secret",
+    "key",
+    "cookie",
+    "phone",
+    "audio",
+    "recording",
+    "transcript",
+    "transcription",
+    "passage",
+    "text",
+    "score",
+    "similarity",
+    "embedding",
+    "voiceprint",
+}
+
+
+def _every_allowed_field():
+    for event, fields in {**audit.DETAILS, **analytics.FIELDS}.items():
+        for field in fields:
+            yield event, field
+
+
+@pytest.mark.parametrize(("event", "field"), sorted(_every_allowed_field()))
+def test_no_allowed_field_could_carry_personal_data_or_a_score(event, field):
+    assert not set(field.lower().split("_")) & FORBIDDEN_WORDS, f"{event}.{field}"
+
+
+def test_the_check_would_catch_a_bad_field():
+    for bad in ("user_email", "client_ip", "liveness_score", "audio", "passage_text"):
+        assert set(bad.split("_")) & FORBIDDEN_WORDS, bad

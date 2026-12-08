@@ -73,7 +73,7 @@ export function PassagePage() {
     if (!challenge || !recorder.recording) return;
     setSubmitting(true);
     setSubmitError("");
-    track("voice_verification_submitted", { recording_seconds: recorder.elapsed });
+    track("voice_verification_submitted", { duration_seconds: recorder.elapsed });
     try {
       const result = await submitAttempt(recorder.recording, challenge.attempt_id);
       // Left the screen meanwhile (e.g. signed out): don't move them on.

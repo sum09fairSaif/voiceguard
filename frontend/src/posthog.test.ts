@@ -135,10 +135,24 @@ describe("only the listed events and fields leave the browser", () => {
     expect(sent?.properties).toEqual({ $current_url: "https://app.example/", token: "phc_test", distinct_id: "a1b2c3" });
   });
 
-  it("never lists a field that could carry personal data or a secret", () => {
-    const fields = Object.values(EVENT_FIELDS).flat();
-    for (const banned of ["email", "name", "full_name", "token", "password", "passage", "audio", "score"]) {
-      expect(fields).not.toContain(banned);
+  // A field name is split into words (snake_case and camelCase), so
+  // "user_email" or "livenessScore" is caught too (#278).
+  const BANNED_WORDS = new Set([
+    "email", "name", "address", "ip", "password", "token", "secret", "key", "cookie", "phone",
+    "audio", "recording", "transcript", "passage", "text", "score", "similarity",
+  ]);
+  const words = (field: string) => field.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split("_");
+
+  it.each(Object.entries(EVENT_FIELDS).flatMap(([event, fields]) => fields.map((field) => [event, field])))(
+    "never lists a field that could carry personal data or a secret: %s.%s",
+    (_event, field) => {
+      expect(words(field).filter((word) => BANNED_WORDS.has(word))).toEqual([]);
+    },
+  );
+
+  it("would catch a bad field", () => {
+    for (const bad of ["email", "full_name", "user_email", "livenessScore", "passage_text"]) {
+      expect(words(bad).some((word) => BANNED_WORDS.has(word))).toBe(true);
     }
   });
 
