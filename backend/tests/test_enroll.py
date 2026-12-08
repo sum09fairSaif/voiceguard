@@ -35,8 +35,9 @@ def signed_in(user_id=USER_ID):
 @pytest.fixture(autouse=True)
 def account(users):
     # Enrollment checks when the account was made, so it has to exist.
-    users.insert_one({"_id": ObjectId(USER_ID), "full_name": "Sam Doe", "email": "sam@example.com",
-                      "created_at": datetime.now(UTC)})
+    users.insert_one(
+        {"_id": ObjectId(USER_ID), "full_name": "Sam Doe", "email": "sam@example.com", "created_at": datetime.now(UTC)}
+    )
 
 
 class FakeEmbedder:
@@ -192,9 +193,7 @@ def test_starting_over_throws_away_the_samples(client, embedder, enrollments):
 
 def test_unfinished_samples_expire(client, embedder, enrollments):
     send(client)
-    enrollments.update_one(
-        {"_id": USER_ID}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}}
-    )
+    enrollments.update_one({"_id": USER_ID}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}})
 
     assert client.get(STATUS_URL, headers=signed_in()).json()["status"] == "not_started"
     # A new sample starts afresh instead of joining the expired ones.
@@ -493,9 +492,7 @@ def at_angle(degrees):
     return [math.cos(radians), math.sin(radians), 0.0]
 
 
-def test_a_sample_close_to_the_average_but_far_from_one_take_is_rejected(
-    client, embedder, enrollments, monkeypatch
-):
+def test_a_sample_close_to_the_average_but_far_from_one_take_is_rejected(client, embedder, enrollments, monkeypatch):
     monkeypatch.setattr(config, "ENROLL_SAMPLES_REQUIRED", 4)
     # Takes at 0, 50 and 25 degrees average out at 25. A fourth at 60 is
     # 35 degrees from that average (similarity 0.82) but 60 from the first
@@ -884,6 +881,7 @@ def test_a_spent_budget_refuses_before_the_paid_call_and_keeps_the_sentence(
     assert again.status_code == 200
     assert stored(enrollments) == 2
 
+
 # --- Security events (#167) ----------------------------------------------------
 
 
@@ -1195,7 +1193,9 @@ class CodeOutbox:
     def last_code(self):
         import re
 
-        return re.search(r"\b(\d{6})\b", next(m for m in reversed(self.sent) if m["purpose"] == "voice_recovery")["text"]).group(1)
+        return re.search(
+            r"\b(\d{6})\b", next(m for m in reversed(self.sent) if m["purpose"] == "voice_recovery")["text"]
+        ).group(1)
 
 
 @pytest.fixture
