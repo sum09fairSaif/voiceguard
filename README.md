@@ -198,16 +198,17 @@ copied token stops working too. A password reset ends every session
 of the account the same way.
 
 The token travels in a cookie marked **HttpOnly** (no script on the page can
-read it, so a cross-site scripting bug can't steal it), **Secure** and
+read the cookie), **Secure** and
 **SameSite=Strict**, set by the API at sign-up, sign-in and an approved voice
 check, and cleared at sign-out. Requests that change something must come from
 one of our own pages (their `Origin` is checked against `ALLOWED_ORIGINS`), so
 another site can't act with a signed-in user's cookie. The frontend and API
 must share a site for the browser to send the cookie (our own domain:
-`app.` and `api.` addresses). The frontend uses only the cookie (#192). Until
-`TOKEN_IN_RESPONSE_BODY=false` is set on the live API, the token is also
-returned in the response (the default is `true`) and an `Authorization: Bearer`
-header still works.
+`app.` and `api.` addresses). The frontend uses only the cookie (#192). While
+`TOKEN_IN_RESPONSE_BODY` is on (the default), the API also returns the token in
+the response body, where a script on the page could read it. An
+`Authorization: Bearer` header works whatever that setting says (it's read
+before the cookie).
 
 Full request and response details are in the interactive docs at `/docs` on a
 local server with `DOCS_ENABLED=true` (they're off on the live API).
