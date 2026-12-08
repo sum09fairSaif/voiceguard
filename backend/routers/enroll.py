@@ -19,7 +19,7 @@ from db import (
 )
 from email_sender import EmailSender, EmailUnavailable, get_optional_email_sender
 from email_verification import require_verified_email
-from embedding import Embedder, Embedding, get_embedder
+from embedding import Embedder, Embedding, get_embedder, timed_embed
 from enrollment import (
     INCONSISTENT,
     NOT_LIVE,
@@ -140,7 +140,7 @@ def add_enrollment_sample(
 
     earlier = accepted_samples(enrollments, user_id)
     try:
-        sample = embed(recording, f"sample.{extension}")
+        sample = timed_embed(embed, recording, f"sample.{extension}", user_id, "enroll")
     except AudioNotUnderstood:
         _log(user_id, "unreadable", None, None, None)
         track("enroll_sample_refused", user_id, reason="unreadable")
@@ -164,7 +164,7 @@ def add_enrollment_sample(
         reserve_transcription(rate_limits)
         try:
             transcript = transcribe_and_log(
-                transcribe, recording, f"sample.{extension}", user_id, "enroll", logger
+                transcribe, recording, f"sample.{extension}", user_id, "enroll", logger, purpose="enroll"
             )
         except AudioNotUnderstood:
             _log(user_id, "unreadable", sample, similarity, None)

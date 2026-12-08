@@ -1,12 +1,14 @@
 import base64
 import json
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
 import httpx
 
+import analytics
 import config
 from identity_check import IdentityUnavailable
 from transcription import AudioNotUnderstood
@@ -85,6 +87,32 @@ def embed(url: str, token: str, audio: bytes, filename: str) -> Embedding:
         liveness_model=liveness_model,
         liveness=_optional_number(body, "liveness"),
     )
+
+
+def timed_embed(embed: Embedder, recording: bytes, filename: str, user_id: str, purpose: str) -> Embedding:
+    """Call the model service through `embed` and send the call's outcome
+    and time to the dashboards (#278). `purpose` is verify or enroll. Raises
+    whatever `embed` raises."""
+    started = time.monotonic()
+    outcome = "error"
+    try:
+        result = embed(recording, filename)
+        outcome = "ok"
+        return result
+    except AudioNotUnderstood:
+        outcome = "unreadable"
+        raise
+    except IdentityUnavailable:
+        outcome = "unavailable"
+        raise
+    finally:
+        analytics.record(
+            "model_service_call",
+            user_id,
+            outcome=outcome,
+            seconds=round(time.monotonic() - started, 2),
+            purpose=purpose,
+        )
 
 
 def _result(stream: str) -> dict:

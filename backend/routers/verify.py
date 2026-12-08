@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import UTC, datetime
 
 from bson import ObjectId
@@ -21,7 +22,7 @@ from db import (
 )
 from decision import decide
 from email_verification import require_verified_email
-from embedding import Embedder, get_embedder
+from embedding import Embedder, Embedding, get_embedder, timed_embed
 from identity_check import IdentityResult, IdentityUnavailable, check_identity
 from liveness_check import LivenessResult, check_liveness
 from rate_limit import count_client_request, count_request
@@ -77,6 +78,8 @@ def verify(
     embed: Embedder | None = Depends(get_embedder),
     revoked=Depends(revoked_sessions),
 ) -> VerifyResponse:
+    # For the dashboards: the server's time from upload to decision (#278).
+    started = time.monotonic()
     # Checked before the passage is used up, so a refused request doesn't
     # cost the user their passage.
     ensure_not_locked(voice_failures, user_id)
@@ -115,10 +118,11 @@ def verify(
     transcript = transcribe_and_log(transcribe, recording, f"attempt.{extension}", user_id, attempt_id, logger)
     content = check_content(passage, transcript)
     identity = liveness = None
+    embedding: Embedding | None = None
     if voiceprint is not None:
         # One model-service call gives both the voice embedding and the
         # liveness score.
-        embedding = embed(recording, f"attempt.{extension}")
+        embedding = timed_embed(embed, recording, f"attempt.{extension}", user_id, "verify")
         if embedding.liveness_model is None:
             raise IdentityUnavailable("The model service is too old to check liveness.")
         try:
@@ -169,8 +173,26 @@ def verify(
             content.matched,
             content.total,
         )
-    # Which check decided it, as a word: never a score.
-    track(f"voice_check_{result.decision}", user_id, reason=result.check)
+    # Which check decided it, as a word: never a score. The dashboards also
+    # get which checks passed (pass/fail only) and how the recording sounded
+    # (#278), in PostHog only.
+    track(
+        f"voice_check_{result.decision}",
+        user_id,
+        reason=result.check,
+        details={
+            "seconds": round(time.monotonic() - started, 2),
+            "words_passed": content.passed,
+            "voice_passed": None if identity is None else identity.passed,
+            "liveness_passed": None if liveness is None else liveness.passed,
+            "attempts_left": attempts_left,
+            "paused": result.decision == "rejected" and attempts_left == 0,
+            "format": extension,
+            "bytes": len(recording),
+            "speech_seconds": None if embedding is None else embedding.speech_seconds,
+            "clipped_share": None if embedding is None else embedding.clipped_share,
+        },
+    )
     if result.decision == "rejected" and attempts_left == 0:
         track("voice_checks_paused", user_id)
     access_token = None

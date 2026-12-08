@@ -80,3 +80,56 @@ def test_a_queue_problem_never_reaches_the_caller(monkeypatch, caplog):
 def test_operational_events_are_not_security_events():
     # They never reach audit_events or the Activity screen.
     assert not set(analytics.FIELDS) & audit.EVENTS
+
+
+# --- Calls to outside services ----------------------------------------------
+
+
+def test_a_model_service_call_is_timed_and_its_outcome_sent(sent):
+    from embedding import Embedding, timed_embed
+
+    result = Embedding(vector=[1.0], speech_seconds=1.0, clipped_share=0.0)
+
+    assert timed_embed(lambda audio, name: result, b"x", "a.webm", "u1", "enroll") is result
+
+    ((event, user, _reason, fields),) = sent
+    assert (event, user, fields["outcome"], fields["purpose"]) == ("model_service_call", hashed("u1"), "ok", "enroll")
+    assert fields["seconds"] >= 0
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [("unreadable", "unreadable"), ("unavailable", "unavailable"), ("other", "error")],
+)
+def test_a_failed_model_service_call_is_sent_and_still_raised(sent, error, outcome):
+    from embedding import timed_embed
+    from identity_check import IdentityUnavailable
+    from transcription import AudioNotUnderstood
+
+    exc = {"unreadable": AudioNotUnderstood("x"), "unavailable": IdentityUnavailable("x"), "other": RuntimeError("x")}[
+        error
+    ]
+
+    def failing(audio, name):
+        raise exc
+
+    with pytest.raises(type(exc)):
+        timed_embed(failing, b"x", "a.webm", "u1", "verify")
+
+    assert sent[0][3]["outcome"] == outcome
+
+
+@pytest.mark.parametrize(("purpose"), ["verify", "enroll"])
+def test_a_speech_to_text_call_is_sent_without_the_words(sent, purpose):
+    import logging
+
+    from transcription import transcribe_and_log
+
+    transcribe_and_log(
+        lambda audio, name: "the secret passage", b"x", "attempt.webm", "u1", "a1", logging.getLogger("t"), purpose
+    )
+
+    ((event, user, _reason, fields),) = sent
+    assert event == "speech_to_text_call" and user == hashed("u1")
+    assert fields["outcome"] == "ok" and fields["format"] == "webm" and fields["purpose"] == purpose
+    assert "the secret passage" not in str(sent)

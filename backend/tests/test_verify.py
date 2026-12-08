@@ -289,6 +289,7 @@ def test_database_outage_returns_503(client, transcriber):
 
     assert submit(client, str(ObjectId())).status_code == 503
 
+
 # --- Rate limit and spend log -------------------------------------------------
 
 
@@ -428,7 +429,13 @@ def test_identity_and_liveness_scores_are_not_sent_back(client, transcriber, emb
     assert body["identity"] == "passed"
     assert body["liveness"] == "passed"
     assert set(body) == {
-        "decision", "reason", "content", "identity", "liveness", "attempts_left", "fallback_required",
+        "decision",
+        "reason",
+        "content",
+        "identity",
+        "liveness",
+        "attempts_left",
+        "fallback_required",
         "access_token",
     }
 
@@ -751,7 +758,11 @@ def test_requests_that_fail_before_the_paid_call_dont_use_the_budget(client, tra
 
 def token_claims(token):
     return jwt.decode(
-        token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM], audience=config.JWT_AUDIENCE, issuer=config.JWT_ISSUER
+        token,
+        config.JWT_SECRET,
+        algorithms=[config.JWT_ALGORITHM],
+        audience=config.JWT_AUDIENCE,
+        issuer=config.JWT_ISSUER,
     )
 
 
@@ -1139,3 +1150,79 @@ def test_a_rejection_counted_just_after_a_replacement_is_taken_back(
 
     assert response.status_code == 401
     assert failure_count(voice_failures, USER_ID) == 0
+
+
+# --- Dashboard details (#278): PostHog only, never a score -------------------
+
+
+@pytest.fixture
+def posthog(monkeypatch):
+    import audit
+
+    queued = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args))
+    return queued
+
+
+def _sent(posthog, event):
+    return [extra for name, _user, _reason, extra in posthog if name == event]
+
+
+def test_an_approval_sends_which_checks_passed_and_how_it_sounded(
+    client, transcriber, embedder, enrolled, attempt, posthog
+):
+    transcriber.heard = attempt["passage"]
+    submit(client, attempt["id"])
+
+    (details,) = _sent(posthog, "voice_check_approved")
+    seconds = details.pop("seconds")
+    assert 0 <= seconds < 5
+    assert details == {
+        "words_passed": True,
+        "voice_passed": True,
+        "liveness_passed": True,
+        "attempts_left": config.VOICE_MAX_FAILURES,
+        "paused": False,
+        "format": "webm",
+        "bytes": len(RECORDING),
+        "speech_seconds": 2.0,
+        "clipped_share": 0.0,
+    }
+    assert {e["purpose"] for e in _sent(posthog, "model_service_call")} == {"verify"}
+    assert {e["outcome"] for e in _sent(posthog, "speech_to_text_call")} == {"ok"}
+
+
+def test_a_liveness_rejection_says_which_check_failed_but_not_the_score(
+    client, transcriber, embedder, enrolled, attempt, posthog
+):
+    transcriber.heard = attempt["passage"]
+    embedder.liveness = SPOOFED
+    submit(client, attempt["id"])
+
+    (details,) = _sent(posthog, "voice_check_rejected")
+    assert details["liveness_passed"] is False
+    assert details["attempts_left"] == config.VOICE_MAX_FAILURES - 1
+    assert not {"score", "liveness", "similarity", "liveness_score"} & set(details)
+
+
+def test_without_a_voice_id_the_voice_and_liveness_checks_are_unknown(client, transcriber, attempt, posthog):
+    transcriber.heard = attempt["passage"]
+    submit(client, attempt["id"])
+
+    (details,) = _sent(posthog, "voice_check_incomplete")
+    assert details["voice_passed"] is None
+    assert details["liveness_passed"] is None
+    assert details["speech_seconds"] is None
+    assert _sent(posthog, "model_service_call") == []
+
+
+def test_a_model_service_outage_is_recorded_as_unavailable(client, transcriber, enrolled, attempt, posthog):
+    transcriber.heard = attempt["passage"]
+    broken = FakeEmbedder(voice=USERS_VOICE, error=IdentityUnavailable("down"))
+    app.dependency_overrides[get_embedder] = lambda: broken
+    submit(client, attempt["id"])
+
+    (call,) = _sent(posthog, "model_service_call")
+    assert call["outcome"] == "unavailable"
+    assert call["purpose"] == "verify"

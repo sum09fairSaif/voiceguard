@@ -23,7 +23,8 @@ FIELDS: dict[str, frozenset[str]] = {
     # outcome: ok, unreadable or unavailable; purpose: verify or enroll.
     "speech_to_text_call": frozenset({"outcome", "seconds", "format", "purpose"}),
     # One call to the voice model service (Hugging Face Space).
-    # outcome: ok, unavailable or the service's error word.
+    # outcome: ok, unreadable (the recording), unavailable or error;
+    # purpose: verify or enroll.
     "model_service_call": frozenset({"outcome", "seconds", "purpose"}),
     # A request answered 503 because a part of the system wasn't available.
     # part: speech_to_text, model_service, email, budget or config; route: the
