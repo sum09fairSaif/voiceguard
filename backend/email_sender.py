@@ -21,6 +21,7 @@ from functools import partial
 import httpx
 
 import config
+from audit import measure
 
 RESEND_URL = "https://api.resend.com/emails"
 TIMEOUT_SECONDS = 10
@@ -48,12 +49,22 @@ def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purp
             )
     except httpx.HTTPError as exc:
         # The type only: the error's text could carry the request.
+        not_sent(purpose, "unreachable")
         raise EmailUnavailable(f"The email provider can't be reached: {type(exc).__name__}.") from exc
     if response.status_code >= 400:
+        not_sent(purpose, f"refused_{response.status_code}")
         raise EmailUnavailable(
             f"The email provider refused the email: status={response.status_code} error={_field(response, 'name')}."
         )
     logger.info("email_sent purpose=%s id=%s", purpose, _field(response, "id"))
+    measure("email_sent", purpose=purpose)
+
+
+def not_sent(purpose: str, reason: str) -> None:
+    """Record an email that didn't go, for the dashboard (#278): what it was
+    for, and why (unreachable, refused_<status>, or not_configured when
+    email isn't set up). Never the address or the message."""
+    measure("email_not_sent", purpose=purpose, reason=reason)
 
 
 def _field(response: httpx.Response, key: str) -> str:

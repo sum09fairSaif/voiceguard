@@ -23,6 +23,7 @@ import re
 from fastapi import Request, Response
 
 import config
+from audit import measure
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 NOT_OUR_PAGE = json.dumps({"detail": "This request didn't come from VoiceGuard. Please reload the page."}).encode()
@@ -85,6 +86,8 @@ class OriginCheckMiddleware:
         else:
             refused = has_cookie
         if refused:
+            # For the dashboard (#278): never the origin or the cookie.
+            measure("session_refused", reason="other_site", path=scope.get("path", "-"))
             await send(
                 {
                     "type": "http.response.start",

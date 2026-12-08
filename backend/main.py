@@ -1,5 +1,7 @@
 import logging
 import math
+import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -9,7 +11,7 @@ from pymongo.errors import PyMongoError
 
 import config
 import switches
-from audit import track
+from audit import measure, track
 from body_limit import BodyLimitMiddleware
 from email_sender import EmailUnavailable
 from identity_check import IdentityUnavailable
@@ -42,7 +44,28 @@ class VoiceGuardAPI(FastAPI):
         return SecurityHeadersMiddleware(super().build_middleware_stack())
 
 
-app = VoiceGuardAPI(title="VoiceGuard API", version="0.1.0", **docs_settings(config.DOCS_ENABLED))
+def deployed_version() -> str:
+    """The commit this server runs: the first 7 characters of the one Render
+    deployed (RENDER_GIT_COMMIT, which Render sets), or "local"."""
+    return os.getenv("RENDER_GIT_COMMIT", "").strip()[:7] or "local"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # One event per start (#278), so the dashboard shows restarts and
+    # deploys, and which commit each answer came from.
+    measure("api_started", version=deployed_version())
+    yield
+
+
+app = VoiceGuardAPI(
+    title="VoiceGuard API", version="0.1.0", lifespan=lifespan, **docs_settings(config.DOCS_ENABLED)
+)
+
+
+def _outage(request: Request, part: str) -> None:
+    """Record a 503 the user saw, and which part was down (#278)."""
+    measure("service_unavailable", part=part, path=request.url.path)
 
 # Refuses oversized request bodies before anything reads them. Added before
 # CORS so CORS wraps it: the frontend can read the 413 like any other error.
@@ -87,6 +110,7 @@ def validation_error(request: Request, exc: RequestValidationError) -> JSONRespo
 
 @app.exception_handler(PyMongoError)
 def database_error(request: Request, exc: PyMongoError) -> JSONResponse:
+    _outage(request, "database")
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "The service is temporarily unavailable. Please try again shortly."},
@@ -99,6 +123,7 @@ def voice_check_unavailable(request: Request, exc: Exception) -> JSONResponse:
     # The log says which part failed and why; the user just hears it's down.
     part = "speech-to-text" if isinstance(exc, TranscriptionUnavailable) else "voice-model"
     logger.warning("voice_check_unavailable path=%s part=%s reason=%s", request.url.path, part, exc)
+    _outage(request, part.replace("-", "_"))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "Voice checks are temporarily unavailable. Please try again shortly."},
@@ -110,6 +135,7 @@ def email_unavailable(request: Request, exc: EmailUnavailable) -> JSONResponse:
     # The log says what failed (never the key, address or message); the
     # user just hears the email couldn't go.
     logger.warning("email_unavailable path=%s reason=%s", request.url.path, exc)
+    _outage(request, "email")
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "We couldn't send the email right now. Please try again shortly."},
@@ -129,6 +155,7 @@ def audio_not_understood(request: Request, exc: AudioNotUnderstood) -> JSONRespo
 def not_configured(request: Request, exc: config.NotConfigured) -> JSONResponse:
     # The log says which setting is missing; the user just hears it's down.
     logger.error("Server not configured: %s", exc)
+    _outage(request, "not_configured")
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "The service is temporarily unavailable. Please try again shortly."},
@@ -159,6 +186,7 @@ def paused(request: Request, exc: switches.Paused) -> JSONResponse:
 def budget_used_up(request: Request, exc: BudgetUsedUp) -> JSONResponse:
     # Logged so someone can raise the budget if real users hit it.
     logger.warning("transcription_budget_used_up path=%s", request.url.path)
+    _outage(request, "transcription_budget")
     # Enrollment shares the budget (#151), so name what the person was doing.
     what = "Voice ID setup is" if request.url.path.startswith("/api/enroll") else "Voice checks are"
     return JSONResponse(

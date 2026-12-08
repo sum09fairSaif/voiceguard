@@ -6,6 +6,7 @@ from functools import lru_cache, partial
 import openai
 
 import config
+from audit import measure
 
 # Takes the recording and a filename (whose extension tells Whisper the
 # format) and returns what was said.
@@ -100,6 +101,7 @@ def transcribe_and_log(
         error = exc.details
         raise
     finally:
+        seconds = time.monotonic() - started
         logger.info(
             "transcription user=%s attempt=%s model=%s format=%s bytes=%d outcome=%s seconds=%.2f error=%s",
             user_id,
@@ -108,6 +110,22 @@ def transcribe_and_log(
             filename.rsplit(".", 1)[-1],
             len(recording),
             outcome,
-            time.monotonic() - started,
+            seconds,
             error,
         )
+        # The same for the dashboard (#278). Never raises.
+        measure(
+            "speech_to_text_call",
+            user_id,
+            purpose=call_purpose(filename),
+            outcome=outcome,
+            duration_ms=round(seconds * 1000),
+            model=config.WHISPER_MODEL,
+            format=filename.rsplit(".", 1)[-1],
+        )
+
+
+def call_purpose(filename: str) -> str:
+    """What a recording was sent for, from the name the routes give it:
+    "attempt.webm" for a voice check, "sample.webm" for enrollment."""
+    return {"attempt": "verify", "sample": "enroll"}.get(filename.split(".", 1)[0], "other")

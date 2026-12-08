@@ -12,6 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pymongo.collection import Collection
 
 import config
+from audit import measure
 from db import get_users_collection
 from session_cookie import token_from_cookie
 from sessions import is_revoked, revoked_sessions
@@ -120,12 +121,16 @@ def session_started(claims: dict) -> int | None:
     return started if isinstance(started, int | float) and not isinstance(started, bool) else None
 
 
-def _not_signed_in(detail: str) -> HTTPException:
-    return HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail=detail,
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+class NotSignedIn(HTTPException):
+    """A 401 that also says why, as a word, for the dashboard (#278)."""
+
+    def __init__(self, detail: str, reason: str):
+        super().__init__(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail, headers={"WWW-Authenticate": "Bearer"})
+        self.reason = reason
+
+
+def _not_signed_in(detail: str, reason: str) -> NotSignedIn:
+    return NotSignedIn(detail, reason)
 
 
 def request_token(request: Request, credentials: HTTPAuthorizationCredentials | None) -> str | None:
@@ -151,12 +156,18 @@ def get_token_claims(
     session hasn't been signed out and whose account still exists."""
     token = request_token(request, credentials)
     if token is None:
-        raise _not_signed_in("Please sign in first.")
-    claims = claims_for(token, revoked)
-    # A token never outlives its account (#194): an unconfirmed account can
-    # be deleted, or replaced by a new signup with the same email.
-    if not account_exists(accounts(), claims["sub"]):
-        raise _not_signed_in("This account no longer exists. Please sign up or sign in again.")
+        # Not recorded: someone who isn't signed in is the usual case.
+        raise _not_signed_in("Please sign in first.", "missing")
+    try:
+        claims = claims_for(token, revoked)
+        # A token never outlives its account (#194): an unconfirmed account
+        # can be deleted, or replaced by a new signup with the same email.
+        if not account_exists(accounts(), claims["sub"]):
+            raise _not_signed_in("This account no longer exists. Please sign up or sign in again.", "account_gone")
+    except NotSignedIn as exc:
+        # A session that was refused, and why (#278): never the token.
+        measure("session_refused", reason=exc.reason, path=request.url.path)
+        raise
     return claims
 
 
@@ -177,9 +188,9 @@ def claims_for(token: str, revoked: Callable) -> dict:
             options={"require": ["sub", "exp", "jti", "sid", "iss", "aud"]},
         )
     except jwt.ExpiredSignatureError:
-        raise _not_signed_in("Your session has expired. Please sign in again.")
+        raise _not_signed_in("Your session has expired. Please sign in again.", "expired")
     except jwt.InvalidTokenError:
-        raise _not_signed_in("Your login token is not valid. Please sign in again.")
+        raise _not_signed_in("Your login token is not valid. Please sign in again.", "invalid")
     # Only now the database: a database error here is a 503, never access.
     ensure_session_not_ended(revoked(), claims)
     return claims
@@ -190,7 +201,7 @@ def ensure_session_not_ended(revoked: Collection, claims: dict) -> None:
     runs a while (a voice check) checks again before it acts: a replacement
     or reset may have ended the session since (#236)."""
     if is_revoked(revoked, claims["sid"], claims["sub"], session_started(claims)):
-        raise _not_signed_in("This sign-in has ended. Please sign in again.")
+        raise _not_signed_in("This sign-in has ended. Please sign in again.", "ended")
 
 
 def get_current_user_id(claims: dict = Depends(get_token_claims)) -> str:

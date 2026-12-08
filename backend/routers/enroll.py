@@ -17,9 +17,9 @@ from db import (
     get_voice_failures_collection,
     get_voiceprints_collection,
 )
-from email_sender import EmailSender, EmailUnavailable, get_optional_email_sender
+from email_sender import EmailSender, EmailUnavailable, get_optional_email_sender, not_sent
 from email_verification import require_verified_email
-from embedding import Embedder, Embedding, get_embedder
+from embedding import Embedder, Embedding, embed_and_measure, get_embedder
 from enrollment import (
     INCONSISTENT,
     NOT_LIVE,
@@ -140,7 +140,7 @@ def add_enrollment_sample(
 
     earlier = accepted_samples(enrollments, user_id)
     try:
-        sample = embed(recording, f"sample.{extension}")
+        sample = embed_and_measure(embed, recording, f"sample.{extension}", user_id)
     except AudioNotUnderstood:
         _log(user_id, "unreadable", None, None, None)
         track("enroll_sample_refused", user_id, reason="unreadable")
@@ -223,6 +223,7 @@ def _finish_replacing(users: Collection, voice_failures: Collection, send: Email
     user = users.find_one({"_id": ObjectId(user_id)}, {"email": 1})
     if send is None or user is None:
         logger.warning("voiceprint_replaced_notice_not_sent user=%s reason=not_configured", user_id)
+        not_sent("voice_replaced", "not_configured")
         return
     subject, text = replaced_email()
     try:

@@ -27,7 +27,7 @@ from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
 import config
-from audit import track
+from audit import measure, track
 from db import get_switches_collection
 
 logger = logging.getLogger("voiceguard.switches")
@@ -81,6 +81,7 @@ def is_on(name: str, store: Callable[[], Collection], now: float | None = None) 
     except (PyMongoError, config.NotConfigured) as exc:
         on = cached[0] if cached else True
         logger.warning("switch_unreadable name=%s reason=%s keeping=%s", name, type(exc).__name__, on)
+        measure("switch_unreadable", switch=name, error=type(exc).__name__)
     _cache[name] = (on, now)
     return on
 

@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -8,8 +9,9 @@ from functools import partial
 import httpx
 
 import config
+from audit import measure
 from identity_check import IdentityUnavailable
-from transcription import AudioNotUnderstood
+from transcription import AudioNotUnderstood, call_purpose
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,31 @@ def embed(url: str, token: str, audio: bytes, filename: str) -> Embedding:
         liveness_model=liveness_model,
         liveness=_optional_number(body, "liveness"),
     )
+
+
+def embed_and_measure(embed: Embedder, recording: bytes, filename: str, user_id: str) -> Embedding:
+    """Call the model service and record its outcome and duration for the
+    dashboard (#278): ok, unreadable (the recording) or unavailable."""
+    started = time.monotonic()
+    outcome = "unavailable"
+    liveness_model = None
+    try:
+        embedding = embed(recording, filename)
+        outcome = "ok"
+        liveness_model = embedding.liveness_model
+        return embedding
+    except AudioNotUnderstood:
+        outcome = "unreadable"
+        raise
+    finally:
+        measure(
+            "model_service_call",
+            user_id,
+            purpose=call_purpose(filename),
+            outcome=outcome,
+            duration_ms=round((time.monotonic() - started) * 1000),
+            liveness_model=liveness_model,
+        )
 
 
 def _result(stream: str) -> dict:

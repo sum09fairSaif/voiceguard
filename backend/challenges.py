@@ -44,3 +44,26 @@ def use_challenge(challenges: Collection, attempt_id: str, user_id: str) -> str 
         {"$set": {"used": True, "used_at": now}},
     )
     return challenge["passage"] if challenge else None
+
+
+def refusal_reason(challenges: Collection, attempt_id: str, user_id: str) -> str:
+    """Why use_challenge() refused an attempt, for the dashboard (#278):
+    "used", "replaced" (a newer passage was asked for), "expired", or
+    "not_found" (no such passage for this account, or one so long expired the
+    database has already deleted it). Best effort: "unknown" if the database
+    can't say. Only read after a refusal, so it never slows a voice check."""
+    try:
+        if not ObjectId.is_valid(attempt_id):
+            return "not_found"
+        challenge = challenges.find_one(
+            {"_id": ObjectId(attempt_id), "user_id": user_id}, {"used_at": 1, "replaced_at": 1}
+        )
+    except Exception:  # noqa: BLE001  the user gets their 400 either way
+        return "unknown"
+    if challenge is None:
+        return "not_found"
+    if challenge.get("used_at"):
+        return "used"
+    if challenge.get("replaced_at"):
+        return "replaced"
+    return "expired"

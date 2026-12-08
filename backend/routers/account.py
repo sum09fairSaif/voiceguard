@@ -24,7 +24,7 @@ from db import (
     get_voice_failures_collection,
     get_voiceprints_collection,
 )
-from email_sender import EmailSender, EmailUnavailable, get_optional_email_sender
+from email_sender import EmailSender, EmailUnavailable, get_optional_email_sender, not_sent
 from login_lockout import login_subjects, record_failure, seconds_locked
 from rate_limit import count_client_request
 from schemas import AccountDeleted, ActivityEvent, ActivityResponse, DeleteAccountRequest, MeResponse
@@ -175,6 +175,7 @@ def delete_my_account(
         logger.exception("account_deleted_revoke_failed user=%s", user_id)
     if send is None:
         logger.warning("account_deleted_notice_not_sent user=%s reason=not_configured", user_id)
+        not_sent("account_deleted", "not_configured")
     else:
         background.add_task(_send_deleted_notice, send, email, user_id)
     clear_session_cookie(response)

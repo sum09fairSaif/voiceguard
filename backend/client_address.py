@@ -22,6 +22,7 @@ import logging
 from fastapi import Request
 
 import config
+from audit import measure
 
 logger = logging.getLogger("voiceguard.client")
 
@@ -57,6 +58,8 @@ def client_address(request: Request) -> str | None:
         address = _valid_ip(request.client.host) or request.client.host
 
     if not address:
+        # For the dashboard (#278); at most once every 10 minutes.
+        measure("client_address_missing", source=source)
         if not _warned_missing:
             # Once per process: means CLIENT_IP_SOURCE doesn't match what the
             # proxies send, so per-client limits are off until it's fixed.
