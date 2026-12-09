@@ -60,7 +60,8 @@ export function PrivacyPage() {
             also goes to PostHog, under the same coded id, and is kept as long as the usage information below. To
             limit repeated attempts, we count requests from each IP address and for each email address, but for each we
             keep only a code made from it with a server secret, never the address itself, and each count is deleted when
-            its time window ends.
+            its time window ends. Our hosting provider’s request logs also record each request’s IP address and
+            account id; they’re kept for the hosting plan’s log period, and only the team can see them.
           </p>
         </section>
 

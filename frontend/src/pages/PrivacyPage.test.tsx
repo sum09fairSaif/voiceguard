@@ -55,6 +55,14 @@ describe("Privacy note", () => {
     expect(usage).not.toHaveTextContent(/none of this is collected/);
   });
 
+  it("says the hosting provider's request logs record IP addresses and account ids", () => {
+    renderPage();
+
+    expect(screen.getByRole("region", { name: "Security records" })).toHaveTextContent(
+      /request logs also record each request’s IP address and account id/,
+    );
+  });
+
   it("says security notices are emailed too, best effort", () => {
     renderPage();
 
