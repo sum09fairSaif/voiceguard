@@ -17,9 +17,11 @@ export const EVENT_FIELDS = {
   // The per-check outcomes are null unless the server is set to show them (#112).
   voice_verification_completed: ['decision', 'identity', 'liveness', 'content_passed'],
   // Why the microphone couldn't record: one of RECORDER_MESSAGES' names (#278).
-  microphone_problem: ['kind'],
-  // The result screen's button: home, retry or done (#278).
-  result_action: ['action'],
+  // purpose: verify or enroll.
+  microphone_problem: ['kind', 'purpose'],
+  // The result screen's button (home, retry or done) and the outcome it
+  // followed (#278).
+  result_action: ['action', 'decision'],
 } as const satisfies Record<string, readonly string[]>
 
 export type AnalyticsEvent = keyof typeof EVENT_FIELDS

@@ -17,9 +17,10 @@ export function ResultPage() {
   }
 
   const view = describeResult(result);
+  const decision = result.decision;
 
   function handleAction() {
-    track("result_action", { action: view.action });
+    track("result_action", { action: view.action, decision });
     if (view.action === "home") {
       // The approved check swapped in the voice-verified cookie; the account
       // page asks the server, which decides.

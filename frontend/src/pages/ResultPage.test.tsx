@@ -118,7 +118,7 @@ describe("Result page", () => {
 
     await userEvent.setup().click(screen.getByRole("button", { name: button }));
 
-    expect(vi.mocked(track)).toHaveBeenCalledExactlyOnceWith("result_action", { action });
+    expect(vi.mocked(track)).toHaveBeenCalledExactlyOnceWith("result_action", { action, decision });
   });
 
   it("shows the attempts left after a rejection", () => {

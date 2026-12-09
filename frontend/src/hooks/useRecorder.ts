@@ -42,7 +42,11 @@ function microphoneProblem(error: unknown): RecorderProblem {
 // Records one short clip from the microphone. Permission is only asked for
 // when recording starts, the clip stays in memory, and the microphone is
 // released as soon as recording stops.
-export function useRecorder({ maxSeconds = 15 }: { maxSeconds?: number } = {}) {
+// `purpose` says, on the dashboards, where a microphone problem happened (#278).
+export function useRecorder({
+  maxSeconds = 15,
+  purpose = "verify",
+}: { maxSeconds?: number; purpose?: "verify" | "enroll" } = {}) {
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [error, setError] = useState("");
   const [elapsed, setElapsed] = useState(0);
@@ -74,11 +78,14 @@ export function useRecorder({ maxSeconds = 15 }: { maxSeconds?: number } = {}) {
 
   // Shows the message, and counts the problem for the dashboards: its name
   // only (#278).
-  const fail = useCallback((problem: RecorderProblem) => {
-    setStatus("error");
-    setError(RECORDER_MESSAGES[problem]);
-    track("microphone_problem", { kind: problem });
-  }, []);
+  const fail = useCallback(
+    (problem: RecorderProblem) => {
+      setStatus("error");
+      setError(RECORDER_MESSAGES[problem]);
+      track("microphone_problem", { kind: problem, purpose });
+    },
+    [purpose],
+  );
 
   const start = useCallback(async () => {
     const generation = ++generationRef.current;

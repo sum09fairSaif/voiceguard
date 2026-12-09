@@ -101,20 +101,28 @@ describe("useRecorder", () => {
     const { result } = renderHook(() => useRecorder());
     await startRecording(result);
 
-    expect(vi.mocked(track)).toHaveBeenCalledExactlyOnceWith("microphone_problem", { kind });
+    expect(vi.mocked(track)).toHaveBeenCalledExactlyOnceWith("microphone_problem", { kind, purpose: "verify" });
   });
 
   it("counts a browser that can't record, and an empty clip (#278)", async () => {
     removeFakeMicrophone();
     const { result } = renderHook(() => useRecorder());
     await startRecording(result);
-    expect(vi.mocked(track)).toHaveBeenLastCalledWith("microphone_problem", { kind: "unsupported" });
+    expect(vi.mocked(track)).toHaveBeenLastCalledWith("microphone_problem", { kind: "unsupported", purpose: "verify" });
 
     microphone = installFakeMicrophone();
     FakeMediaRecorder.clip = new Blob([], { type: "audio/webm" });
     await startRecording(result);
     act(() => result.current.stop());
-    expect(vi.mocked(track)).toHaveBeenLastCalledWith("microphone_problem", { kind: "empty" });
+    expect(vi.mocked(track)).toHaveBeenLastCalledWith("microphone_problem", { kind: "empty", purpose: "verify" });
+  });
+
+  it("says a problem happened while setting up Voice ID (#278)", async () => {
+    microphone.getUserMedia.mockRejectedValue(new DOMException("no", "NotAllowedError"));
+    const { result } = renderHook(() => useRecorder({ purpose: "enroll" }));
+    await startRecording(result);
+
+    expect(vi.mocked(track)).toHaveBeenCalledExactlyOnceWith("microphone_problem", { kind: "denied", purpose: "enroll" });
   });
 
   it("counts nothing when recording works", async () => {
