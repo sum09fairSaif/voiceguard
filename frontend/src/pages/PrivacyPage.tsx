@@ -75,8 +75,8 @@ export function PrivacyPage() {
           <p>
             Our server also sends PostHog, under the same coded id, how the service itself is doing: for each voice
             check, which checks passed (never a score), how long it took and how the recording sounded (how much of it
-            was speech, its format and whether it was too loud), and how long our speech-to-text and voice model
-            services took. Like the security records, this comes from our server, so Do Not Track doesn’t change it.
+            was speech, its format and whether it was too loud); the same about each recording made while setting up
+            Voice ID; and how long our speech-to-text and voice model services took. Like the security records, this comes from our server, so Do Not Track doesn’t change it.
             Never the recording, what was said or your email.
           </p>
         </section>

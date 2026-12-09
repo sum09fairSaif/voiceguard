@@ -74,10 +74,11 @@ as soon as the voiceprint is built or the checks have run.
   recorded for 30 days without personal data (user ids hashed with a server
   key, no emails, addresses or scores), and also sent to PostHog when
   `POSTHOG_API_KEY` is set. With that key, PostHog alone also gets each voice
-  check's detail (which checks passed, never a score; time taken; tries left;
-  how the recording sounded) and the API's own health: speech-to-text and
-  voice-model calls, outages, emails sent or not, warnings, server starts and
-  refused passages or sessions (#278, `backend/analytics.py`). An outside monitor (UptimeRobot)
+  check's and enrollment sample's detail (which checks passed, never a score;
+  time taken; tries left; how the recording sounded; which models answered)
+  and the API's own health: speech-to-text and voice-model calls, outages,
+  emails sent or not, warnings, server starts and refused passages or
+  sessions, with flood caps (#278, `backend/analytics.py`). An outside monitor (UptimeRobot)
   checks `/health` every 5 minutes and emails an alert when it stops
   answering; a scheduled GitHub check also opens an "API is down" issue (see
   the [runbook](docs/runbook.md)).
