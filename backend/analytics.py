@@ -86,8 +86,8 @@ def route_of(request) -> str:
 
 
 def _warned_lately(problem: tuple) -> bool:
-    with _lock:
-        last = _last_warned.get(problem)
+    # Called with _lock held.
+    last = _last_warned.get(problem)
     return last is not None and time.monotonic() - last < HEALTH_EVERY_SECONDS
 
 
@@ -116,15 +116,19 @@ def record(event: str, user_id: str | None = None, **fields) -> None:
         # Which problem a warning is about (its kind and switch or event),
         # never its error, so the set of problems stays small and known.
         problem = (properties.get("kind"), properties.get("name"))
-        if event == "health_warning" and _warned_lately(problem):
+        if event == "health_warning":
+            # Check, queue and mark in one step, so requests reporting the
+            # same problem at once send it once. Queueing never waits.
+            with _lock:
+                if _warned_lately(problem):
+                    return
+                # Marked only once really queued: a warning dropped from a
+                # full queue mustn't keep the next one quiet.
+                if audit._enqueue(event, audit.hashed(user_id), None, properties):
+                    _last_warned[problem] = time.monotonic()
             return
         if event in BURSTY and not _within_burst(event):
             return
-        queued = audit._enqueue(event, audit.hashed(user_id), None, properties)
-        # Only once really queued: a warning dropped from a full queue mustn't
-        # keep the next one quiet.
-        if queued and event == "health_warning":
-            with _lock:
-                _last_warned[problem] = time.monotonic()
+        audit._enqueue(event, audit.hashed(user_id), None, properties)
     except Exception as exc:  # noqa: BLE001  recording must never fail the request
         logger.warning("analytics_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)

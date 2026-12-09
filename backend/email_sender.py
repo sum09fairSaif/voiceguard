@@ -53,7 +53,8 @@ def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purp
         # The type only: the error's text could carry the request.
         analytics.record("email_not_sent", purpose=purpose, reason="unreachable", seconds=_since(started))
         raise EmailUnavailable(f"The email provider can't be reached: {type(exc).__name__}.") from exc
-    if response.status_code >= 400:
+    # Only a 2xx is accepted: a redirect isn't followed, so it isn't sent.
+    if not response.is_success:
         analytics.record(
             "email_not_sent", purpose=purpose, reason=f"refused_{response.status_code}", seconds=_since(started)
         )

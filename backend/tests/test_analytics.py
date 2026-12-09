@@ -577,3 +577,32 @@ def test_service_calls_name_the_model_that_answered(sent, monkeypatch):
 
     assert _fields(sent, "speech_to_text_call")[0]["model"] == "whisper-1"
     assert _fields(sent, "model_service_call")[0]["liveness_model"] == "aasist-xlsr-tune"
+
+
+def test_a_redirect_from_the_email_provider_is_not_sent(sent, monkeypatch):
+    import httpx
+
+    import email_sender
+
+    real_client = httpx.Client
+    moved = httpx.Response(302, headers={"location": "https://example.com/"})
+    monkeypatch.setattr(
+        email_sender.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(lambda r: moved), **kw)
+    )
+
+    with pytest.raises(email_sender.EmailUnavailable):
+        email_sender.send_email("key", "from@example.com", "sam@example.com", "S", "T", "password_reset")
+
+    assert _fields(sent, "email_sent") == []
+    assert _fields(sent, "email_not_sent")[0]["reason"] == "refused_302"
+
+
+def test_a_health_warning_is_checked_queued_and_marked_in_one_step(monkeypatch):
+    # So requests reporting the same problem at once can't all send it.
+    held = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: held.append(analytics._lock.locked()) or True)
+
+    analytics.record("health_warning", kind="switch_unreadable", name="signups")
+
+    assert held == [True]

@@ -132,9 +132,10 @@ def add_enrollment_sample(
         rate_limits, "enroll", user_id, config.ENROLL_RATE_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS, account=user_id
     )
 
+    # For the dashboards (#278): from upload to decision, as for a voice check.
+    started = time.monotonic()
     recording, extension = read_recording(audio)
-    # For the dashboards (#278): how long this sample took, and its size.
-    started, size = time.monotonic(), len(recording)
+    size = len(recording)
     # Checked before the model-service call, so a misconfigured server
     # fails straight away instead of after the user has recorded.
     if embed is None:
@@ -207,13 +208,16 @@ def add_enrollment_sample(
     # in the meantime can't add to (or finish) the new recording.
     if replacing and not _recovering(users, claims, user_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RECOVERY_ENDED)
+    # Saved first, so the event only reports a stored sample, with the count
+    # the database gave back.
+    accepted = add_sample(enrollments, user_id, sample.vector)
     track(
         "enroll_sample_accepted",
         user_id,
-        details=_sample_details(started, extension, size, sample, len(earlier) + 1),
+        details=_sample_details(started, extension, size, sample, accepted),
     )
 
-    if add_sample(enrollments, user_id, sample.vector) >= config.ENROLL_SAMPLES_REQUIRED:
+    if accepted >= config.ENROLL_SAMPLES_REQUIRED:
         samples = take_samples(enrollments, user_id)
         # None if a request arriving at the same moment already finished.
         if samples is not None:

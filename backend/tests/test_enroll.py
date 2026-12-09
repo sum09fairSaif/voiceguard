@@ -1359,3 +1359,21 @@ def test_a_sample_tells_the_dashboards_how_it_sounded_and_how_far_along_setup_is
     assert refused["samples_accepted"] == 1
     # Never the similarity to the earlier samples, or any other score.
     assert not {"similarity", "score", "liveness"} & (set(accepted) | set(refused))
+
+
+def test_a_sample_that_isnt_saved_isnt_reported_as_accepted(client, embedder, transcriber, enroll_prompts, monkeypatch):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    import routers.enroll
+
+    queued = _posthog(monkeypatch)
+
+    def unsaved(*args, **kwargs):
+        raise ServerSelectionTimeoutError("down")
+
+    monkeypatch.setattr(routers.enroll, "add_sample", unsaved)
+
+    response = read_with(client, enroll_prompts, transcriber, lambda words: words)
+
+    assert response.status_code == 503
+    assert [event for event, *_ in queued if event == "enroll_sample_accepted"] == []
