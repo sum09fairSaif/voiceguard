@@ -1,4 +1,5 @@
 import logging
+import time
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
@@ -132,6 +133,8 @@ def add_enrollment_sample(
     )
 
     recording, extension = read_recording(audio)
+    # For the dashboards (#278): how long this sample took, and its size.
+    started, size = time.monotonic(), len(recording)
     # Checked before the model-service call, so a misconfigured server
     # fails straight away instead of after the user has recorded.
     if embed is None:
@@ -144,7 +147,12 @@ def add_enrollment_sample(
         sample = timed_embed(embed, recording, f"sample.{extension}", user_id, "enroll")
     except AudioNotUnderstood:
         _log(user_id, "unreadable", None, None, None)
-        track("enroll_sample_refused", user_id, reason="unreadable")
+        track(
+            "enroll_sample_refused",
+            user_id,
+            reason="unreadable",
+            details=_sample_details(started, extension, size, None, len(earlier)),
+        )
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=UNREADABLE_MESSAGE)
 
     if sample.speech_seconds is None or sample.clipped_share is None:
@@ -169,7 +177,12 @@ def add_enrollment_sample(
             )
         except AudioNotUnderstood:
             _log(user_id, "unreadable", sample, similarity, None)
-            track("enroll_sample_refused", user_id, reason="unreadable")
+            track(
+                "enroll_sample_refused",
+                user_id,
+                reason="unreadable",
+                details=_sample_details(started, extension, size, sample, len(earlier)),
+            )
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=UNREADABLE_MESSAGE)
         content = use_prompt(prompts, user_id, transcript)
         if not content.passed:
@@ -182,14 +195,23 @@ def add_enrollment_sample(
 
     _log(user_id, problem or "accepted", sample, similarity, content)
     if problem is not None:
-        track("enroll_sample_refused", user_id, reason=problem)
+        track(
+            "enroll_sample_refused",
+            user_id,
+            reason=problem,
+            details=_sample_details(started, extension, size, sample, len(earlier)),
+        )
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=RETRY_MESSAGES[problem])
     # The grant was checked before the model and speech-to-text calls, which
     # take a while: check it again, so a grant that ran out or was replaced
     # in the meantime can't add to (or finish) the new recording.
     if replacing and not _recovering(users, claims, user_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RECOVERY_ENDED)
-    track("enroll_sample_accepted", user_id)
+    track(
+        "enroll_sample_accepted",
+        user_id,
+        details=_sample_details(started, extension, size, sample, len(earlier) + 1),
+    )
 
     if add_sample(enrollments, user_id, sample.vector) >= config.ENROLL_SAMPLES_REQUIRED:
         samples = take_samples(enrollments, user_id)
@@ -324,3 +346,18 @@ def _log(
         "-" if content is None else f"{content.matched}/{content.total}",
         "-" if content is None else content.extra,
     )
+
+
+def _sample_details(started: float, extension: str, size: int, sample: Embedding | None, accepted: int) -> dict:
+    """What the dashboards get about one enrollment sample (#278), PostHog
+    only: how it sounded and how far along setup is. Never the similarity."""
+    return {
+        "seconds": round(time.monotonic() - started, 2),
+        "format": extension,
+        "bytes": size,
+        "speech_seconds": None if sample is None else sample.speech_seconds,
+        "clipped_share": None if sample is None else sample.clipped_share,
+        "liveness_model": None if sample is None else sample.liveness_model,
+        "samples_accepted": accepted,
+        "samples_required": config.ENROLL_SAMPLES_REQUIRED,
+    }

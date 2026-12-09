@@ -1334,3 +1334,28 @@ def test_wrong_words_for_a_current_sentence_arent_a_refused_passage(
     client.post(SAMPLES_URL, headers=signed_in(), files={"audio": ("s.webm", RECORDING, "audio/webm")})
 
     assert [event for event, *_ in queued if event == "passage_refused"] == []
+
+
+def test_a_sample_tells_the_dashboards_how_it_sounded_and_how_far_along_setup_is(
+    client, embedder, transcriber, enroll_prompts, monkeypatch
+):
+    queued = _posthog(monkeypatch)
+
+    read_with(client, enroll_prompts, transcriber, lambda words: words)  # accepted
+    read_with(client, enroll_prompts, transcriber, lambda words: ["nothing", "like", "it"])  # wrong words
+
+    details = {event: fields for event, _user, _reason, fields in queued if event.startswith("enroll_sample")}
+    accepted, refused = details["enroll_sample_accepted"], details["enroll_sample_refused"]
+    assert accepted.pop("seconds") >= 0 and refused.pop("seconds") >= 0
+    assert accepted == {
+        "format": "webm",
+        "bytes": len(RECORDING),
+        "speech_seconds": accepted["speech_seconds"],
+        "clipped_share": accepted["clipped_share"],
+        "liveness_model": accepted["liveness_model"],
+        "samples_accepted": 1,
+        "samples_required": config.ENROLL_SAMPLES_REQUIRED,
+    }
+    assert refused["samples_accepted"] == 1
+    # Never the similarity to the earlier samples, or any other score.
+    assert not {"similarity", "score", "liveness"} & (set(accepted) | set(refused))

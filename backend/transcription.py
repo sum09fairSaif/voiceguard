@@ -111,6 +111,7 @@ def transcribe_and_log(
             seconds=round(seconds, 2),
             format=filename.rsplit(".", 1)[-1],
             purpose=purpose,
+            model=config.WHISPER_MODEL,
         )
         logger.info(
             "transcription user=%s attempt=%s model=%s format=%s bytes=%d outcome=%s seconds=%.2f error=%s",

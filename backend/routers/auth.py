@@ -412,7 +412,7 @@ def logout(
     try:
         if token is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Please sign in first.")
-        claims = claims_for(token, revoked)
+        claims = claims_for(token, revoked, path="/api/auth/logout")
     except HTTPException as exc:
         refused = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
         clear_session_cookie(refused)

@@ -272,17 +272,58 @@ def test_details_not_on_the_events_list_are_dropped(monkeypatch):
     assert sent[1][3] == {}
 
 
+# Each field holds one kind of value (from Sumehra's #279).
 @pytest.mark.parametrize(
-    "value",
-    [{"nested": 1}, ["a"], "x" * 41, b"bytes", object()],
+    ("field", "value"),
+    [
+        ("format", "sam@example.com"),  # an @: not a code word
+        ("format", "a whole sentence"),  # spaces
+        ("format", "x" * 65),
+        ("format", {"nested": 1}),
+        ("format", b"bytes"),
+        ("format", 3),
+        ("bytes", -1),  # a count is 0 or more
+        ("bytes", True),  # true/false isn't a number
+        ("bytes", 2.5),
+        ("seconds", float("nan")),  # PostHog would refuse the event
+        ("seconds", float("inf")),
+        ("seconds", "2.5"),
+        ("paused", 1),  # a flag is true/false only
+        ("unlisted", 1),  # no kind at all
+    ],
 )
-def test_only_plain_values_are_kept(value):
-    assert audit.clean_fields({"format": value}, frozenset({"format"})) == {}
+def test_a_field_of_the_wrong_kind_is_dropped_and_logged_by_name_only(field, value, caplog):
+    assert audit.clean_fields("voice_check_approved", {field: value}, frozenset({field})) == {}
+    assert f"analytics_field_dropped event=voice_check_approved field={field}" in caplog.text
+    assert "sam@example.com" not in caplog.text
 
 
-@pytest.mark.parametrize("value", [None, True, 0, 2.5, "webm", "x" * 40])
-def test_plain_values_pass(value):
-    assert audit.clean_fields({"format": value}, frozenset({"format"})) == {"format": value}
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("format", "webm"),
+        ("liveness_model", "aasist-xlsr-tune"),
+        ("format", "x" * 64),
+        ("bytes", 0),
+        ("seconds", 2),
+        ("seconds", 2.5),
+        ("paused", False),
+        ("format", None),
+    ],
+)
+def test_a_field_of_the_right_kind_passes(field, value):
+    assert audit.clean_fields("voice_check_approved", {field: value}, frozenset({field})) == {field: value}
+
+
+def test_numbers_are_rounded():
+    assert audit.clean_fields("e", {"seconds": 1.23456789}, frozenset({"seconds"})) == {"seconds": 1.235}
+
+
+def test_every_allowed_field_has_a_kind():
+    import analytics
+
+    for fields in [*audit.DETAILS.values(), *analytics.FIELDS.values()]:
+        assert fields <= set(audit.FIELD_KINDS), fields - set(audit.FIELD_KINDS)
 
 
 def test_details_never_replace_the_source(monkeypatch):

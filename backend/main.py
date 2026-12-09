@@ -104,7 +104,7 @@ def validation_error(request: Request, exc: RequestValidationError) -> JSONRespo
 
 @app.exception_handler(PyMongoError)
 def database_error(request: Request, exc: PyMongoError) -> JSONResponse:
-    analytics.record("service_unavailable", part="database", route=analytics.route_of(request))
+    analytics.record("service_unavailable", part="database", path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "The service is temporarily unavailable. Please try again shortly."},
@@ -120,7 +120,7 @@ def voice_check_unavailable(request: Request, exc: Exception) -> JSONResponse:
     analytics.record(
         "service_unavailable",
         part="speech_to_text" if part == "speech-to-text" else "model_service",
-        route=analytics.route_of(request),
+        path=analytics.route_of(request),
     )
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -133,7 +133,7 @@ def email_unavailable(request: Request, exc: EmailUnavailable) -> JSONResponse:
     # The log says what failed (never the key, address or message); the
     # user just hears the email couldn't go.
     logger.warning("email_unavailable path=%s reason=%s", request.url.path, exc)
-    analytics.record("service_unavailable", part="email", route=analytics.route_of(request))
+    analytics.record("service_unavailable", part="email", path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "We couldn't send the email right now. Please try again shortly."},
@@ -153,7 +153,7 @@ def audio_not_understood(request: Request, exc: AudioNotUnderstood) -> JSONRespo
 def not_configured(request: Request, exc: config.NotConfigured) -> JSONResponse:
     # The log says which setting is missing; the user just hears it's down.
     logger.error("Server not configured: %s", exc)
-    analytics.record("service_unavailable", part="config", route=analytics.route_of(request))
+    analytics.record("service_unavailable", part="config", path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "The service is temporarily unavailable. Please try again shortly."},
@@ -173,6 +173,8 @@ def voice_locked_out(request: Request, exc: VoiceLockedOut) -> JSONResponse:
 
 @app.exception_handler(switches.Paused)
 def paused(request: Request, exc: switches.Paused) -> JSONResponse:
+    # How many people a pause turned away (#278); switch_paused records the flip.
+    analytics.record("service_unavailable", part=f"paused_{exc.name}", path=analytics.route_of(request))
     # "paused" names the switch, so the frontend can say it in its own words.
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -184,7 +186,7 @@ def paused(request: Request, exc: switches.Paused) -> JSONResponse:
 def budget_used_up(request: Request, exc: BudgetUsedUp) -> JSONResponse:
     # Logged so someone can raise the budget if real users hit it.
     logger.warning("transcription_budget_used_up path=%s", request.url.path)
-    analytics.record("service_unavailable", part="budget", route=analytics.route_of(request))
+    analytics.record("service_unavailable", part="budget", path=analytics.route_of(request))
     # Enrollment shares the budget (#151), so name what the person was doing.
     what = "Voice ID setup is" if request.url.path.startswith("/api/enroll") else "Voice checks are"
     return JSONResponse(

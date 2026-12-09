@@ -153,11 +153,12 @@ def get_token_claims(
     token = request_token(request, credentials)
     if token is None:
         raise _not_signed_in("Please sign in first.")
-    claims = claims_for(token, revoked)
+    path = analytics.route_of(request)
+    claims = claims_for(token, revoked, path=path)
     # A token never outlives its account (#194): an unconfirmed account can
     # be deleted, or replaced by a new signup with the same email.
     if not account_exists(accounts(), claims["sub"]):
-        analytics.record("session_refused", reason="account_gone")
+        analytics.record("session_refused", reason="account_gone", path=path)
         raise _not_signed_in("This account no longer exists. Please sign up or sign in again.")
     return claims
 
@@ -166,7 +167,9 @@ def account_exists(users: Collection, user_id: str) -> bool:
     return ObjectId.is_valid(user_id) and users.count_documents({"_id": ObjectId(user_id)}, limit=1) > 0
 
 
-def claims_for(token: str, revoked: Callable) -> dict:
+def claims_for(token: str, revoked: Callable, path: str | None = None) -> dict:
+    """The token's claims, or a 401. `path`, the route, is only for the
+    dashboards' refused-session count (#278)."""
     if not config.JWT_SECRET:
         raise config.NotConfigured("JWT_SECRET is not set. Add it to your .env file.")
     try:
@@ -179,22 +182,22 @@ def claims_for(token: str, revoked: Callable) -> dict:
             options={"require": ["sub", "exp", "jti", "sid", "iss", "aud"]},
         )
     except jwt.ExpiredSignatureError:
-        analytics.record("session_refused", reason="expired")
+        analytics.record("session_refused", reason="expired", path=path)
         raise _not_signed_in("Your session has expired. Please sign in again.")
     except jwt.InvalidTokenError:
-        analytics.record("session_refused", reason="invalid")
+        analytics.record("session_refused", reason="invalid", path=path)
         raise _not_signed_in("Your login token is not valid. Please sign in again.")
     # Only now the database: a database error here is a 503, never access.
-    ensure_session_not_ended(revoked(), claims)
+    ensure_session_not_ended(revoked(), claims, path=path)
     return claims
 
 
-def ensure_session_not_ended(revoked: Collection, claims: dict) -> None:
+def ensure_session_not_ended(revoked: Collection, claims: dict, path: str | None = None) -> None:
     """Every request checks this on the way in (claims_for). A request that
     runs a while (a voice check) checks again before it acts: a replacement
     or reset may have ended the session since (#236)."""
     if is_revoked(revoked, claims["sid"], claims["sub"], session_started(claims)):
-        analytics.record("session_refused", reason="signed_out")
+        analytics.record("session_refused", reason="signed_out", path=path)
         raise _not_signed_in("This sign-in has ended. Please sign in again.")
 
 

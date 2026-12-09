@@ -1182,6 +1182,7 @@ def test_an_approval_sends_which_checks_passed_and_how_it_sounded(
         "words_passed": True,
         "voice_passed": True,
         "liveness_passed": True,
+        "liveness_model": "aasist-test",
         "attempts_left": config.VOICE_MAX_FAILURES,
         "paused": False,
         "format": "webm",
@@ -1233,4 +1234,4 @@ def test_a_used_passage_is_recorded_as_refused(client, transcriber, attempt, pos
     submit(client, attempt["id"])
     submit(client, attempt["id"])
 
-    assert _sent(posthog, "passage_refused") == [{"reason": "expired_or_used", "purpose": "verify"}]
+    assert _sent(posthog, "passage_refused") == [{"reason": "used", "purpose": "verify"}]

@@ -95,6 +95,7 @@ def timed_embed(embed: Embedder, recording: bytes, filename: str, user_id: str, 
     whatever `embed` raises."""
     started = time.monotonic()
     outcome = "error"
+    result = None
     try:
         result = embed(recording, filename)
         outcome = "ok"
@@ -112,6 +113,7 @@ def timed_embed(embed: Embedder, recording: bytes, filename: str, user_id: str, 
             outcome=outcome,
             seconds=round(time.monotonic() - started, 2),
             purpose=purpose,
+            liveness_model=None if result is None else result.liveness_model,
         )
 
 

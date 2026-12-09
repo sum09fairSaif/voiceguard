@@ -12,7 +12,7 @@ import config
 import switches
 from audio_upload import read_recording
 from audit import track
-from challenges import use_challenge
+from challenges import refusal_reason, use_challenge
 from content_check import check_content
 from db import (
     get_challenges_collection,
@@ -111,7 +111,9 @@ def verify(
         raise
     if passage is None:
         release_transcription(rate_limits)
-        analytics.record("passage_refused", user_id, reason="expired_or_used", purpose="verify")
+        analytics.record(
+            "passage_refused", user_id, reason=refusal_reason(challenges, attempt_id, user_id), purpose="verify"
+        )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This passage has expired or was already used. Please get a new one.",
@@ -187,6 +189,7 @@ def verify(
             "words_passed": content.passed,
             "voice_passed": None if identity is None else identity.passed,
             "liveness_passed": None if liveness is None else liveness.passed,
+            "liveness_model": None if embedding is None else embedding.liveness_model,
             "attempts_left": attempts_left,
             "paused": result.decision == "rejected" and attempts_left == 0,
             "format": extension,
@@ -262,9 +265,10 @@ def _ensure_still_counts(
     """A 401 if this check's outcome can't count any more: its session has
     ended, or the voiceprint it was compared with has been replaced. The
     second holds even if the replacement's sessions failed to end (#236)."""
-    ensure_session_not_ended(revoked, claims)
+    ensure_session_not_ended(revoked, claims, path="/api/verify")
     if voiceprint_version(voiceprints, user_id) != version:
         logger.info("voice_check_outdated user=%s", user_id)
+        analytics.record("session_refused", reason="outdated", path="/api/verify")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This sign-in has ended. Please sign in again.",

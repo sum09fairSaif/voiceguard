@@ -19,7 +19,9 @@ values (see clean_fields), are sent.
 import hashlib
 import hmac
 import logging
+import math
 import queue
+import re
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -78,6 +80,7 @@ _VOICE_CHECK_DETAILS = frozenset(
         "words_passed",
         "voice_passed",  # None when the account has no Voice ID yet
         "liveness_passed",  # likewise
+        "liveness_model",  # which liveness model scored it
         "attempts_left",
         "paused",  # this rejection paused voice checks
         "format",  # file type, e.g. webm
@@ -86,29 +89,86 @@ _VOICE_CHECK_DETAILS = frozenset(
         "clipped_share",  # share of samples cut off at full volume, 0 to 1
     }
 )
+# An enrollment sample: how it sounded, and how far along setup is.
+_ENROLL_SAMPLE_DETAILS = frozenset(
+    {
+        "seconds",
+        "format",
+        "bytes",
+        "speech_seconds",
+        "clipped_share",
+        "liveness_model",
+        "samples_accepted",  # after this sample
+        "samples_required",
+    }
+)
 DETAILS: dict[str, frozenset[str]] = {
     "voice_check_approved": _VOICE_CHECK_DETAILS,
     "voice_check_rejected": _VOICE_CHECK_DETAILS,
     "voice_check_incomplete": _VOICE_CHECK_DETAILS,
+    "enroll_sample_accepted": _ENROLL_SAMPLE_DETAILS,
+    "enroll_sample_refused": _ENROLL_SAMPLE_DETAILS,
 }
 
-# The longest text value sent: a word like "webm" or "unavailable", never
-# free text.
-MAX_TEXT = 40
+# What kind of value each field may hold (from Sumehra's #279): a yes/no
+# ("flag"), a whole number of 0 or more ("count"), a finite number
+# ("measure"), or a short code word ("word": letters, digits and _ . / : -,
+# up to 64, so an email address with its @, a sentence or a transcript can't
+# pass as one). None is always allowed: "not known". Every field of every
+# event must be listed here (a test checks), or it's dropped.
+FIELD_KINDS: dict[str, str] = {
+    "seconds": "measure",
+    "speech_seconds": "measure",
+    "clipped_share": "measure",
+    "bytes": "count",
+    "attempts_left": "count",
+    "samples_accepted": "count",
+    "samples_required": "count",
+    "words_passed": "flag",
+    "voice_passed": "flag",
+    "liveness_passed": "flag",
+    "paused": "flag",
+    "format": "word",
+    "liveness_model": "word",
+    "model": "word",
+    "outcome": "word",
+    "purpose": "word",
+    "part": "word",
+    "path": "word",
+    "reason": "word",
+    "kind": "word",
+    "name": "word",
+    "version": "word",
+}
+_WORD = re.compile(r"[A-Za-z0-9_./:-]{1,64}")
 
 
-def clean_fields(fields: dict | None, allowed: frozenset[str]) -> dict:
-    """Only the allowed names, and only plain values: True/False, a number, a
-    short word or None. Anything else is dropped, so nothing unexpected (a
-    dict, a long string, an object) can reach PostHog by mistake."""
+def _right_kind(kind: str | None, value: object) -> bool:
+    if value is None:
+        return True
+    if kind == "flag":
+        return isinstance(value, bool)
+    # True/False count as whole numbers in Python, but aren't numbers here.
+    if kind == "count":
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    if kind == "measure":
+        # NaN and infinity aren't valid JSON: PostHog would refuse the event.
+        return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    if kind == "word":
+        return isinstance(value, str) and _WORD.fullmatch(value) is not None
+    return False
+
+
+def clean_fields(event: str, fields: dict | None, allowed: frozenset[str]) -> dict:
+    """Only the allowed names, each holding its kind of value (FIELD_KINDS).
+    Anything else is dropped and logged by name only: its value could be the
+    very thing that mustn't leave the server."""
     kept = {}
     for name, value in (fields or {}).items():
-        if name not in allowed:
-            continue
-        plain = value is None or isinstance(value, bool | int | float)
-        short_word = isinstance(value, str) and len(value) <= MAX_TEXT
-        if plain or short_word:
-            kept[name] = value
+        if name in allowed and _right_kind(FIELD_KINDS.get(name), value):
+            kept[name] = round(value, 3) if isinstance(value, float) else value
+        else:
+            logger.error("analytics_field_dropped event=%s field=%s", event, name)
     return kept
 
 
@@ -225,7 +285,9 @@ def _send_queued() -> None:
             _queue.task_done()
 
 
-def _enqueue(event: str, user: str | None, reason: str | None, extra: dict | None = None) -> None:
+def _enqueue(event: str, user: str | None, reason: str | None, extra: dict | None = None) -> bool:
+    """Queue one event for PostHog. False if the queue was full and it was
+    dropped."""
     global _worker, _dropped
     with _worker_lock:
         if _worker is None or not _worker.is_alive():
@@ -233,12 +295,14 @@ def _enqueue(event: str, user: str | None, reason: str | None, extra: dict | Non
             _worker.start()
     try:
         _queue.put_nowait((event, user, reason, extra))
+        return True
     except queue.Full:
         _dropped += 1
         _count_not_delivered()
         # The first drop, then every 100th, so a flood doesn't flood the log too.
         if _dropped % 100 == 1:
             logger.warning("audit_not_recorded where=posthog_queue_full event=%s dropped=%d", event, _dropped)
+        return False
 
 
 def flush(seconds: float = 3.0) -> bool:
@@ -307,7 +371,7 @@ def track(event: str, user_id: str | None = None, reason: str | None = None, det
         analytics.record("health_warning", kind="audit_not_saved", name=event)
     if config.POSTHOG_API_KEY:
         try:
-            _enqueue(event, user, reason, clean_fields(details, DETAILS.get(event, frozenset())))
+            _enqueue(event, user, reason, clean_fields(event, details, DETAILS.get(event, frozenset())))
         except Exception as exc:  # noqa: BLE001
             _count_not_delivered()
             logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)

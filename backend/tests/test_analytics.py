@@ -12,7 +12,8 @@ from audit import hashed
 def sent(monkeypatch):
     queued = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args))
+    # Like the real queue: True when queued.
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args) or True)
     return queued
 
 
@@ -165,7 +166,7 @@ def test_an_outage_says_which_part_and_route_never_the_address(sent, client, mon
         app.dependency_overrides.pop(get_users_collection, None)
 
     assert response.status_code == 503
-    assert _fields(sent, "service_unavailable") == [{"part": "database", "route": "/api/auth/login"}]
+    assert _fields(sent, "service_unavailable") == [{"part": "database", "path": "/api/auth/login"}]
     assert "sam@example.com" not in str(sent)
 
 
@@ -200,7 +201,7 @@ def test_each_kind_of_outage_names_its_part(sent, handler, exc, part):
     assert getattr(main, handler)(request, errors[exc]()).status_code == 503
 
     # No route matched in this hand-made request, so it's "unknown".
-    assert _fields(sent, "service_unavailable") == [{"part": part, "route": "unknown"}]
+    assert _fields(sent, "service_unavailable") == [{"part": part, "path": "unknown"}]
 
 
 def test_a_sent_email_says_only_what_it_was_for(sent, monkeypatch):
@@ -216,7 +217,9 @@ def test_a_sent_email_says_only_what_it_was_for(sent, monkeypatch):
 
     email_sender.send_email("key", "from@example.com", "sam@example.com", "Subject", "Code 123456", "password_reset")
 
-    assert _fields(sent, "email_sent") == [{"purpose": "password_reset"}]
+    ((fields),) = _fields(sent, "email_sent")
+    assert fields.pop("seconds") >= 0
+    assert fields == {"purpose": "password_reset"}
     assert "sam@example.com" not in str(sent) and "123456" not in str(sent)
 
 
@@ -239,7 +242,9 @@ def test_an_email_not_sent_says_why(sent, monkeypatch, problem, reason):
     with pytest.raises(email_sender.EmailUnavailable):
         email_sender.send_email("key", "from@example.com", "sam@example.com", "S", "T", "voice_recovery")
 
-    assert _fields(sent, "email_not_sent") == [{"purpose": "voice_recovery", "reason": reason}]
+    ((fields),) = _fields(sent, "email_not_sent")
+    assert fields.pop("seconds") >= 0
+    assert fields == {"purpose": "voice_recovery", "reason": reason}
 
 
 def test_an_unreadable_switch_is_a_health_warning(sent):
@@ -322,12 +327,12 @@ def _status_with(client, token):
 
 def test_an_expired_session_is_recorded(sent, client, new_account):
     assert _status_with(client, _token(new_account(), exp=1)) == 401
-    assert _fields(sent, "session_refused") == [{"reason": "expired"}]
+    assert _fields(sent, "session_refused") == [{"reason": "expired", "path": "/api/enroll"}]
 
 
 def test_an_invalid_session_is_recorded(sent, client):
     assert _status_with(client, "not-a-token") == 401
-    assert _fields(sent, "session_refused") == [{"reason": "invalid"}]
+    assert _fields(sent, "session_refused") == [{"reason": "invalid", "path": "/api/enroll"}]
 
 
 def test_a_signed_out_session_is_recorded(sent, client, new_account, revoked):
@@ -339,14 +344,14 @@ def test_a_signed_out_session_is_recorded(sent, client, new_account, revoked):
     revoke(revoked, jwt.decode(token, options={"verify_signature": False})["sid"])
 
     assert _status_with(client, token) == 401
-    assert _fields(sent, "session_refused") == [{"reason": "signed_out"}]
+    assert _fields(sent, "session_refused") == [{"reason": "signed_out", "path": "/api/enroll"}]
 
 
 def test_a_session_for_a_deleted_account_is_recorded(sent, client):
     from bson import ObjectId
 
     assert _status_with(client, _token(str(ObjectId()))) == 401
-    assert _fields(sent, "session_refused") == [{"reason": "account_gone"}]
+    assert _fields(sent, "session_refused") == [{"reason": "account_gone", "path": "/api/enroll"}]
 
 
 def test_no_session_at_all_is_not_recorded(sent, client):
@@ -412,3 +417,163 @@ def test_no_allowed_field_could_carry_personal_data_or_a_score(event, field):
 def test_the_check_would_catch_a_bad_field():
     for bad in ("user_email", "client_ip", "liveness_score", "audio", "passage_text"):
         assert set(bad.split("_")) & FORBIDDEN_WORDS, bad
+
+
+# --- Adopted from Sumehra's #279: flood caps, passage reasons, pauses, models -
+
+
+def test_a_health_warning_goes_once_per_problem_every_ten_minutes(sent, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(analytics.time, "monotonic", lambda: clock[0])
+
+    for _ in range(3):
+        analytics.record("health_warning", kind="switch_unreadable", name="enrollment")
+    analytics.record("health_warning", kind="switch_unreadable", name="signups")  # another problem
+    clock[0] += analytics.HEALTH_EVERY_SECONDS
+    analytics.record("health_warning", kind="switch_unreadable", name="enrollment")
+
+    assert [f["name"] for f in _fields(sent, "health_warning")] == ["enrollment", "signups", "enrollment"]
+
+
+def test_a_warning_dropped_from_a_full_queue_doesnt_silence_the_next(monkeypatch):
+    queued = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    answers = iter([False, True])
+    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args) or next(answers))
+
+    analytics.record("health_warning", kind="audit_not_saved", name="signup")
+    analytics.record("health_warning", kind="audit_not_saved", name="signup")
+
+    assert len(queued) == 2
+
+
+def test_a_flood_is_capped_per_event_whatever_the_reason(sent, monkeypatch):
+    monkeypatch.setattr(analytics.time, "monotonic", lambda: 120.0)
+
+    for i in range(analytics.BURST_LIMIT + 20):
+        analytics.record("session_refused", reason="other_site" if i % 2 else "invalid")
+    analytics.record("passage_refused", reason="used", purpose="verify")  # its own cap
+
+    assert len(_fields(sent, "session_refused")) == analytics.BURST_LIMIT
+    assert len(_fields(sent, "passage_refused")) == 1
+
+
+def test_the_cap_starts_again_each_minute(sent, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(analytics.time, "monotonic", lambda: clock[0])
+    for _ in range(analytics.BURST_LIMIT + 1):
+        analytics.record("service_unavailable", part="database", path="/api/verify")
+    clock[0] = 60.0
+    analytics.record("service_unavailable", part="database", path="/api/verify")
+
+    assert len(_fields(sent, "service_unavailable")) == analytics.BURST_LIMIT + 1
+
+
+def test_security_events_and_calls_are_never_capped(sent):
+    for _ in range(analytics.BURST_LIMIT + 5):
+        analytics.record("speech_to_text_call", outcome="ok", seconds=1.0, purpose="verify")
+
+    assert len(_fields(sent, "speech_to_text_call")) == analytics.BURST_LIMIT + 5
+
+
+@pytest.fixture
+def passages():
+    import mongomock
+
+    return mongomock.MongoClient()["voiceguard_test"]["challenges"]
+
+
+def _passage(passages, **fields):
+    from datetime import UTC, datetime, timedelta
+
+    from bson import ObjectId
+
+    doc = {"_id": ObjectId(), "user_id": "u1", "expires_at": datetime.now(UTC) + timedelta(minutes=5), **fields}
+    passages.insert_one(doc)
+    return str(doc["_id"])
+
+
+def test_a_refused_passage_says_why(passages):
+    from datetime import UTC, datetime, timedelta
+
+    from bson import ObjectId
+
+    from challenges import refusal_reason
+
+    now = datetime.now(UTC)
+    past = now - timedelta(minutes=1)
+    assert refusal_reason(passages, _passage(passages, used_at=now), "u1") == "used"
+    assert refusal_reason(passages, _passage(passages, replaced_at=now), "u1") == "replaced"
+    assert refusal_reason(passages, _passage(passages, expires_at=past), "u1") == "expired"
+    # Ran out first, then replaced: it was refused for running out.
+    assert refusal_reason(passages, _passage(passages, expires_at=past, replaced_at=now), "u1") == "expired"
+    # Mongo hands back times without a zone; they're UTC.
+    naive_past = past.replace(tzinfo=None)
+    assert refusal_reason(passages, _passage(passages, expires_at=naive_past, replaced_at=now), "u1") == "expired"
+    assert refusal_reason(passages, _passage(passages, used_at=now), "someone-else") == "not_found"
+    assert refusal_reason(passages, str(ObjectId()), "u1") == "not_found"
+    assert refusal_reason(passages, "not-an-id", "u1") == "not_found"
+
+
+def test_a_refused_passage_says_unknown_when_the_database_cant_answer():
+    from bson import ObjectId
+
+    from challenges import refusal_reason
+
+    class Down:
+        def find_one(self, *args, **kwargs):
+            raise RuntimeError("down")
+
+    assert refusal_reason(Down(), str(ObjectId()), "u1") == "unknown"
+
+
+def test_a_pause_counts_the_people_it_turned_away(sent):
+    from starlette.requests import Request
+
+    import main
+    import switches
+
+    request = Request({"type": "http", "method": "POST", "path": "/api/enroll/samples", "headers": []})
+    assert main.paused(request, switches.Paused("enrollment")).status_code == 503
+
+    assert _fields(sent, "service_unavailable") == [{"part": "paused_enrollment", "path": "unknown"}]
+
+
+def test_a_refused_sign_out_names_its_route(sent, client):
+    assert client.post("/api/auth/logout", headers={"Authorization": "Bearer not-a-token"}).status_code == 401
+    assert _fields(sent, "session_refused") == [{"reason": "invalid", "path": "/api/auth/logout"}]
+
+
+def test_a_check_against_a_replaced_voice_id_is_outdated(sent, revoked, new_account, voiceprints):
+    import jwt
+    from fastapi import HTTPException
+
+    from routers.verify import _ensure_still_counts
+    from security import create_access_token
+    from voiceprints import save_voiceprint, voiceprint_version
+
+    user = new_account()
+    save_voiceprint(voiceprints, user, [0.6, 0.8, 0.0])
+    before = voiceprint_version(voiceprints, user)
+    save_voiceprint(voiceprints, user, [0.0, 0.0, 1.0])  # replaced while the check ran
+    claims = jwt.decode(create_access_token(user), options={"verify_signature": False})
+
+    with pytest.raises(HTTPException):
+        _ensure_still_counts(revoked, claims, voiceprints, user, before)
+
+    assert _fields(sent, "session_refused") == [{"reason": "outdated", "path": "/api/verify"}]
+
+
+def test_service_calls_name_the_model_that_answered(sent, monkeypatch):
+    import logging
+
+    from embedding import Embedding, timed_embed
+    from transcription import transcribe_and_log
+
+    monkeypatch.setattr(config, "WHISPER_MODEL", "whisper-1")
+    transcribe_and_log(lambda a, n: "words", b"x", "a.webm", "u1", "a1", logging.getLogger("t"))
+    answer = Embedding(vector=[1.0], speech_seconds=1.0, clipped_share=0.0, liveness_model="aasist-xlsr-tune")
+    timed_embed(lambda a, n: answer, b"x", "a.webm", "u1", "verify")
+
+    assert _fields(sent, "speech_to_text_call")[0]["model"] == "whisper-1"
+    assert _fields(sent, "model_service_call")[0]["liveness_model"] == "aasist-xlsr-tune"
