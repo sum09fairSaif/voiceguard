@@ -7,6 +7,7 @@ from bson import ObjectId
 from pymongo.errors import ServerSelectionTimeoutError
 
 import config
+import posthog_queue
 from audio_upload import MAX_AUDIO_BYTES
 from challenges import create_challenge
 from db import get_challenges_collection, get_users_collection
@@ -289,6 +290,7 @@ def test_database_outage_returns_503(client, transcriber):
 
     assert submit(client, str(ObjectId())).status_code == 503
 
+
 # --- Rate limit and spend log -------------------------------------------------
 
 
@@ -358,7 +360,7 @@ def test_speech_to_text_outage_logs_one_warning_without_private_data(client, tra
     assert response.status_code == 503
     assert "temporarily unavailable" in response.json()["detail"]
     [line] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == "voiceguard"]
-    assert "path=/api/verify part=speech-to-text" in line
+    assert "path=/api/verify part=speech_to_text" in line
     assert "RateLimitError status=429" in line
     assert "RateLimitError" not in response.text
     for word in attempt["passage"].split():
@@ -375,7 +377,7 @@ def test_missing_openai_key_logs_a_clear_warning(client, attempt, caplog, monkey
     get_openai_client.cache_clear()
 
     assert response.status_code == 503
-    assert "part=speech-to-text reason=OPENAI_API_KEY is not set." in caplog.text
+    assert "part=speech_to_text reason=OPENAI_API_KEY is not set." in caplog.text
 
 
 def test_refused_requests_are_not_logged_as_transcriptions(client, transcriber, attempt, caplog):
@@ -428,7 +430,13 @@ def test_identity_and_liveness_scores_are_not_sent_back(client, transcriber, emb
     assert body["identity"] == "passed"
     assert body["liveness"] == "passed"
     assert set(body) == {
-        "decision", "reason", "content", "identity", "liveness", "attempts_left", "fallback_required",
+        "decision",
+        "reason",
+        "content",
+        "identity",
+        "liveness",
+        "attempts_left",
+        "fallback_required",
         "access_token",
     }
 
@@ -751,7 +759,11 @@ def test_requests_that_fail_before_the_paid_call_dont_use_the_budget(client, tra
 
 def token_claims(token):
     return jwt.decode(
-        token, config.JWT_SECRET, algorithms=[config.JWT_ALGORITHM], audience=config.JWT_AUDIENCE, issuer=config.JWT_ISSUER
+        token,
+        config.JWT_SECRET,
+        algorithms=[config.JWT_ALGORITHM],
+        audience=config.JWT_AUDIENCE,
+        issuer=config.JWT_ISSUER,
     )
 
 
@@ -1139,3 +1151,100 @@ def test_a_rejection_counted_just_after_a_replacement_is_taken_back(
 
     assert response.status_code == 401
     assert failure_count(voice_failures, USER_ID) == 0
+
+
+# --- Dashboard details (#278): PostHog only, never a score -------------------
+
+
+@pytest.fixture
+def posthog(monkeypatch):
+
+    queued = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: queued.append(args))
+    return queued
+
+
+def _sent(posthog, event):
+    return [extra for name, _user, _reason, extra in posthog if name == event]
+
+
+def test_an_approval_sends_which_checks_passed_and_how_it_sounded(
+    client, transcriber, embedder, enrolled, attempt, posthog
+):
+    transcriber.heard = attempt["passage"]
+    submit(client, attempt["id"])
+
+    (details,) = _sent(posthog, "voice_check_approved")
+    seconds = details.pop("seconds")
+    assert 0 <= seconds < 5
+    assert details == {
+        "words_passed": True,
+        "voice_passed": True,
+        "liveness_passed": True,
+        "liveness_model": "aasist-test",
+        "attempts_left": config.VOICE_MAX_FAILURES,
+        "paused": False,
+        "format": "webm",
+        "bytes": len(RECORDING),
+        "speech_seconds": 2.0,
+        "clipped_share": 0.0,
+    }
+    assert {e["purpose"] for e in _sent(posthog, "model_service_call")} == {"verify"}
+    assert {e["outcome"] for e in _sent(posthog, "speech_to_text_call")} == {"ok"}
+
+
+def test_a_liveness_rejection_says_which_check_failed_but_not_the_score(
+    client, transcriber, embedder, enrolled, attempt, posthog
+):
+    transcriber.heard = attempt["passage"]
+    embedder.liveness = SPOOFED
+    submit(client, attempt["id"])
+
+    (details,) = _sent(posthog, "voice_check_rejected")
+    assert details["liveness_passed"] is False
+    assert details["attempts_left"] == config.VOICE_MAX_FAILURES - 1
+    assert not {"score", "liveness", "similarity", "liveness_score"} & set(details)
+
+
+def test_without_a_voice_id_the_voice_and_liveness_checks_are_unknown(client, transcriber, attempt, posthog):
+    transcriber.heard = attempt["passage"]
+    submit(client, attempt["id"])
+
+    (details,) = _sent(posthog, "voice_check_incomplete")
+    assert details["voice_passed"] is None
+    assert details["liveness_passed"] is None
+    assert details["speech_seconds"] is None
+    assert _sent(posthog, "model_service_call") == []
+
+
+def test_a_model_service_outage_is_recorded_as_unavailable(client, transcriber, enrolled, attempt, posthog):
+    transcriber.heard = attempt["passage"]
+    broken = FakeEmbedder(voice=USERS_VOICE, error=IdentityUnavailable("down"))
+    app.dependency_overrides[get_embedder] = lambda: broken
+    submit(client, attempt["id"])
+
+    (call,) = _sent(posthog, "model_service_call")
+    assert call["outcome"] == "unavailable"
+    assert call["purpose"] == "verify"
+
+
+def test_a_used_passage_is_recorded_as_refused(client, transcriber, attempt, posthog):
+    transcriber.heard = attempt["passage"]
+    submit(client, attempt["id"])
+    submit(client, attempt["id"])
+
+    assert _sent(posthog, "passage_refused") == [{"reason": "used", "purpose": "verify"}]
+
+
+def test_a_refused_passage_isnt_looked_up_when_nothing_is_sent(client, transcriber, attempt, monkeypatch):
+    # Saying why takes a database read: none when PostHog is off.
+    import routers.verify
+
+    looked_up = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "")
+    monkeypatch.setattr(routers.verify, "refusal_reason", lambda *args: looked_up.append(args) or "used")
+    submit(client, attempt["id"])
+
+    assert submit(client, attempt["id"]).status_code == 400
+    assert looked_up == []

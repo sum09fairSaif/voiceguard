@@ -1,5 +1,7 @@
 import logging
 import math
+import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -7,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo.errors import PyMongoError
 
+import analytics
 import config
 import switches
 from audit import track
@@ -42,7 +45,21 @@ class VoiceGuardAPI(FastAPI):
         return SecurityHeadersMiddleware(super().build_middleware_stack())
 
 
-app = VoiceGuardAPI(title="VoiceGuard API", version="0.1.0", **docs_settings(config.DOCS_ENABLED))
+def deployed_version() -> str:
+    """The deployed commit, short: Render sets RENDER_GIT_COMMIT. "unknown"
+    anywhere else, or if it isn't a commit id."""
+    commit = os.environ.get("RENDER_GIT_COMMIT", "")
+    return commit[:7] if len(commit) >= 7 and all(c in "0123456789abcdef" for c in commit) else "unknown"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # A deploy, a restart or a free-tier wake-up, for the dashboards (#278).
+    analytics.record("api_started", version=deployed_version())
+    yield
+
+
+app = VoiceGuardAPI(title="VoiceGuard API", version="0.1.0", lifespan=lifespan, **docs_settings(config.DOCS_ENABLED))
 
 # Refuses oversized request bodies before anything reads them. Added before
 # CORS so CORS wraps it: the frontend can read the 413 like any other error.
@@ -87,6 +104,7 @@ def validation_error(request: Request, exc: RequestValidationError) -> JSONRespo
 
 @app.exception_handler(PyMongoError)
 def database_error(request: Request, exc: PyMongoError) -> JSONResponse:
+    analytics.record("service_unavailable", part="database", path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "The service is temporarily unavailable. Please try again shortly."},
@@ -97,8 +115,11 @@ def database_error(request: Request, exc: PyMongoError) -> JSONResponse:
 @app.exception_handler(IdentityUnavailable)
 def voice_check_unavailable(request: Request, exc: Exception) -> JSONResponse:
     # The log says which part failed and why; the user just hears it's down.
-    part = "speech-to-text" if isinstance(exc, TranscriptionUnavailable) else "voice-model"
+    # A missing setting or a model service on the wrong build isn't an
+    # outage of the service itself, so it says so (#278).
+    part = "speech_to_text" if isinstance(exc, TranscriptionUnavailable) else getattr(exc, "part", "model_service")
     logger.warning("voice_check_unavailable path=%s part=%s reason=%s", request.url.path, part, exc)
+    analytics.record("service_unavailable", part=part, path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "Voice checks are temporarily unavailable. Please try again shortly."},
@@ -110,6 +131,7 @@ def email_unavailable(request: Request, exc: EmailUnavailable) -> JSONResponse:
     # The log says what failed (never the key, address or message); the
     # user just hears the email couldn't go.
     logger.warning("email_unavailable path=%s reason=%s", request.url.path, exc)
+    analytics.record("service_unavailable", part="email", path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "We couldn't send the email right now. Please try again shortly."},
@@ -129,6 +151,7 @@ def audio_not_understood(request: Request, exc: AudioNotUnderstood) -> JSONRespo
 def not_configured(request: Request, exc: config.NotConfigured) -> JSONResponse:
     # The log says which setting is missing; the user just hears it's down.
     logger.error("Server not configured: %s", exc)
+    analytics.record("service_unavailable", part="config", path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "The service is temporarily unavailable. Please try again shortly."},
@@ -148,6 +171,8 @@ def voice_locked_out(request: Request, exc: VoiceLockedOut) -> JSONResponse:
 
 @app.exception_handler(switches.Paused)
 def paused(request: Request, exc: switches.Paused) -> JSONResponse:
+    # How many people a pause turned away (#278); switch_paused records the flip.
+    analytics.record("service_unavailable", part=f"paused_{exc.name}", path=analytics.route_of(request))
     # "paused" names the switch, so the frontend can say it in its own words.
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -159,6 +184,7 @@ def paused(request: Request, exc: switches.Paused) -> JSONResponse:
 def budget_used_up(request: Request, exc: BudgetUsedUp) -> JSONResponse:
     # Logged so someone can raise the budget if real users hit it.
     logger.warning("transcription_budget_used_up path=%s", request.url.path)
+    analytics.record("service_unavailable", part="budget", path=analytics.route_of(request))
     # Enrollment shares the budget (#151), so name what the person was doing.
     what = "Voice ID setup is" if request.url.path.startswith("/api/enroll") else "Voice checks are"
     return JSONResponse(

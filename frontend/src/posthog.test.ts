@@ -8,7 +8,7 @@ vi.mock("posthog-js/dist/exception-autocapture.js", () => ({}));
 // api/session), so load it again with the stand-in above.
 vi.resetModules();
 const { default: posthog } = await import("posthog-js");
-const { ANALYTICS_OPTIONS, EVENT_FIELDS, isPostHogConfigured, onlyListedEvents, startAnalytics, track, trackingRefused } =
+const { ANALYTICS_OPTIONS, DELIVERY_FIELDS, EVENT_FIELDS, isPostHogConfigured, onlyListedEvents, startAnalytics, track, trackingRefused } =
   await import("./posthog");
 
 const SET_UP = { VITE_POSTHOG_KEY: "phc_test", VITE_POSTHOG_HOST: "https://us.i.posthog.com" };
@@ -124,10 +124,45 @@ describe("only the listed events and fields leave the browser", () => {
     });
   });
 
-  it("never lists a field that could carry personal data or a secret", () => {
-    const fields = Object.values(EVENT_FIELDS).flat();
-    for (const banned of ["email", "name", "full_name", "token", "password", "passage", "audio", "score"]) {
-      expect(fields).not.toContain(banned);
+  // posthog-js puts the project token and the person's id in the event's
+  // properties, without a "$". Dropping them made PostHog discard every one
+  // of our events while its own page views still arrived (#278).
+  it("keeps what PostHog needs to accept the event, and drops campaign tags", () => {
+    const sent = onlyListedEvents(
+      event("signed_in", { token: "phc_test", distinct_id: "a1b2c3", utm_source: "newsletter", gclid: "x1" }),
+    );
+
+    expect(sent?.properties).toEqual({ $current_url: "https://app.example/", token: "phc_test", distinct_id: "a1b2c3" });
+  });
+
+  // A field name is split into words (snake_case and camelCase), so
+  // "user_email" or "livenessScore" is caught too (#278).
+  const BANNED_WORDS = new Set([
+    "email", "name", "address", "ip", "password", "token", "secret", "key", "cookie", "phone",
+    "audio", "recording", "transcript", "passage", "text", "score", "similarity",
+  ]);
+  const words = (field: string) => field.replace(/([a-z])([A-Z])/g, "$1_$2").toLowerCase().split("_");
+
+  it.each(Object.entries(EVENT_FIELDS).flatMap(([event, fields]) => fields.map((field) => [event, field])))(
+    "never lists a field that could carry personal data or a secret: %s.%s",
+    (_event, field) => {
+      expect(words(field).filter((word) => BANNED_WORDS.has(word))).toEqual([]);
+    },
+  );
+
+  // posthog-js's own token and distinct_id are let through on every event,
+  // so an app field of either name would be too: a stray session token
+  // could leave that way.
+  it("never lists an app field with the name of posthog-js's own fields", () => {
+    expect([...DELIVERY_FIELDS].sort()).toEqual(["distinct_id", "token"]);
+    for (const fields of Object.values(EVENT_FIELDS)) {
+      expect(fields.filter((field) => DELIVERY_FIELDS.has(field))).toEqual([]);
+    }
+  });
+
+  it("would catch a bad field", () => {
+    for (const bad of ["email", "full_name", "user_email", "livenessScore", "passage_text"]) {
+      expect(words(bad).some((word) => BANNED_WORDS.has(word))).toBe(true);
     }
   });
 

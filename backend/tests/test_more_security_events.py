@@ -9,6 +9,7 @@ import pytest
 
 import audit
 import config
+import posthog_queue
 import switches
 from audit import SHOWN_TO_USER, hashed, recent_events, track
 from email_sender import get_email_sender
@@ -260,7 +261,7 @@ def test_a_failed_record_still_flips_the_switch(switch_store, monkeypatch, caplo
 
 
 def test_the_script_warns_when_posthog_may_not_have_the_event(switch_store, monkeypatch, capsys):
-    monkeypatch.setattr(audit, "flush", lambda seconds=3.0: False)
+    monkeypatch.setattr(posthog_queue, "flush", lambda seconds=3.0: False)
 
     script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
 
@@ -277,7 +278,7 @@ def test_the_script_warns_when_a_posthog_send_fails(switch_store, audit_events, 
     def refuse(*args, **kwargs):
         raise httpx.ConnectError("PostHog is down")
 
-    monkeypatch.setattr(audit._http, "post", refuse)
+    monkeypatch.setattr(posthog_queue._http, "post", refuse)
 
     script.main(["signups", "off", "--by", "Gabriel", "--reason", "signup flood"], store=switch_store)
 
@@ -313,7 +314,7 @@ def test_the_script_is_quiet_when_everything_is_recorded(switch_store, audit_eve
 
 def test_an_unchanged_switch_warns_about_nothing(switch_store, monkeypatch, capsys):
     # Nothing changed, so nothing was recorded or sent, and nothing to warn about.
-    monkeypatch.setattr(audit, "flush", lambda seconds=3.0: False)
+    monkeypatch.setattr(posthog_queue, "flush", lambda seconds=3.0: False)
 
     script.main(["signups", "on", "--by", "Gabriel", "--reason", "already on"], store=switch_store)
 
@@ -332,12 +333,12 @@ def test_a_failed_posthog_send_is_counted(monkeypatch):
     import httpx
 
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "test-key")
-    monkeypatch.setattr(audit._http, "post", lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("down")))
-    before = audit.not_delivered()
+    monkeypatch.setattr(posthog_queue._http, "post", lambda *a, **k: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    before = posthog_queue.not_delivered()
 
-    audit._send_to_posthog("signup", None, None)
+    posthog_queue._send_to_posthog("signup", None, None)
 
-    assert audit.not_delivered() == before + 1
+    assert posthog_queue.not_delivered() == before + 1
 
 
 def test_the_script_records_the_change(switch_store, audit_events, capsys):
@@ -350,11 +351,11 @@ def test_the_script_records_the_change(switch_store, audit_events, capsys):
 
 def test_flush_waits_for_posthog_then_gives_up(monkeypatch):
     # Nothing queued: done at once.
-    assert audit.flush(0.5) is True
+    assert posthog_queue.flush(0.5) is True
 
-    monkeypatch.setattr(audit._queue, "unfinished_tasks", 1)
+    monkeypatch.setattr(posthog_queue._queue, "unfinished_tasks", 1)
     started = time.monotonic()
-    assert audit.flush(0.1) is False
+    assert posthog_queue.flush(0.1) is False
     assert time.monotonic() - started < 1
 
 

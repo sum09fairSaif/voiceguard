@@ -47,7 +47,7 @@ export function EnrollRecord({
   replacing = false,
   onRecoveryEnded,
 }: Props) {
-  const recorder = useRecorder();
+  const recorder = useRecorder({ purpose: "enroll" });
   const [busy, setBusy] = useState<"" | "sending" | "phrase" | "restart">("");
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");

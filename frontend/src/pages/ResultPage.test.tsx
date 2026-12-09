@@ -7,7 +7,10 @@ import { isSignedIn } from "../api/session";
 import { signInForTest } from "../test/session";
 import type { VerifyResult } from "../api/verify";
 import { NOT_VERIFIED } from "../utils/resultWording";
+import { track } from "../posthog";
 import { ResultPage } from "./ResultPage";
+
+vi.mock("../posthog", () => ({ track: vi.fn() }));
 
 vi.mock("../api/auth", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/auth")>()),
@@ -103,6 +106,19 @@ describe("Result page", () => {
 
     expect(screen.getByText("account screen")).toBeInTheDocument();
     expect(isSignedIn()).toBe(true);
+  });
+
+  it.each([
+    ["approved", /continue to home/i, "home"],
+    ["incomplete", /try again/i, "retry"],
+  ] as const)("counts which button a %s result's screen got (#278)", async (decision, button, action) => {
+    signInForTest();
+    vi.mocked(track).mockClear();
+    renderResult({ result: result({ decision, identity: "passed", liveness: "passed" }) });
+
+    await userEvent.setup().click(screen.getByRole("button", { name: button }));
+
+    expect(vi.mocked(track)).toHaveBeenCalledExactlyOnceWith("result_action", { action, decision });
   });
 
   it("shows the attempts left after a rejection", () => {

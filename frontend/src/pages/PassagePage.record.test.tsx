@@ -149,6 +149,10 @@ describe("Recording and submitting", () => {
       await user.click(screen.getByRole("button", { name: /submit/i }));
 
       expect(await screen.findByText("That didn’t match.")).toBeInTheDocument();
+      // How long the clip was, in whole seconds as the screen counted (#278).
+      expect(vi.mocked(track)).toHaveBeenCalledWith("voice_verification_submitted", {
+        duration_seconds: expect.any(Number),
+      });
       expect(vi.mocked(track)).toHaveBeenCalledWith("voice_verification_completed", {
         decision: "rejected",
         identity: null,

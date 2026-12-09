@@ -23,8 +23,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pymongo.collection import Collection
 
-import audit
 import config
+import posthog_queue
 from db import get_switches_collection
 from switches import CACHE_SECONDS, NAMES, set_switch
 
@@ -86,7 +86,7 @@ def main(argv: list[str] | None = None, store: Collection | None = None) -> int:
         return 0
     if args.state is None or not args.by or not args.reason:
         parser.error("flipping a switch needs on/off, --by and --reason")
-    failed_before = audit.not_delivered()
+    failed_before = posthog_queue.not_delivered()
     saved = set_switch(store, args.switch, args.state == "on", by=args.by, reason=args.reason)
     # A change is a security event too (None: nothing changed, nothing
     # recorded). Say plainly where it didn't get to: the database, and
@@ -94,7 +94,7 @@ def main(argv: list[str] | None = None, store: Collection | None = None) -> int:
     if saved is not None:
         if not saved:
             print(SAVE_FAILED, file=sys.stderr)
-        if not audit.flush() or audit.not_delivered() != failed_before:
+        if not posthog_queue.flush() or posthog_queue.not_delivered() != failed_before:
             print(POSTHOG_FAILED, file=sys.stderr)
     print(f"{args.switch} is now {args.state.upper()}. The API picks this up within {CACHE_SECONDS} seconds.")
     if strands_new_accounts(store):
