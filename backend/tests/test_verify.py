@@ -359,7 +359,7 @@ def test_speech_to_text_outage_logs_one_warning_without_private_data(client, tra
     assert response.status_code == 503
     assert "temporarily unavailable" in response.json()["detail"]
     [line] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == "voiceguard"]
-    assert "path=/api/verify part=speech-to-text" in line
+    assert "path=/api/verify part=speech_to_text" in line
     assert "RateLimitError status=429" in line
     assert "RateLimitError" not in response.text
     for word in attempt["passage"].split():
@@ -376,7 +376,7 @@ def test_missing_openai_key_logs_a_clear_warning(client, attempt, caplog, monkey
     get_openai_client.cache_clear()
 
     assert response.status_code == 503
-    assert "part=speech-to-text reason=OPENAI_API_KEY is not set." in caplog.text
+    assert "part=speech_to_text reason=OPENAI_API_KEY is not set." in caplog.text
 
 
 def test_refused_requests_are_not_logged_as_transcriptions(client, transcriber, attempt, caplog):

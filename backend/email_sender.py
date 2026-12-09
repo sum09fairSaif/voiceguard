@@ -51,22 +51,21 @@ def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purp
             )
     except httpx.HTTPError as exc:
         # The type only: the error's text could carry the request.
-        analytics.record("email_not_sent", purpose=purpose, reason="unreachable", seconds=_since(started))
+        analytics.record("email_not_sent", purpose=purpose, reason="unreachable", seconds=analytics.since(started))
         raise EmailUnavailable(f"The email provider can't be reached: {type(exc).__name__}.") from exc
     # Only a 2xx is accepted: a redirect isn't followed, so it isn't sent.
     if not response.is_success:
         analytics.record(
-            "email_not_sent", purpose=purpose, reason=f"refused_{response.status_code}", seconds=_since(started)
+            "email_not_sent",
+            purpose=purpose,
+            reason=f"refused_{response.status_code}",
+            seconds=analytics.since(started),
         )
         raise EmailUnavailable(
             f"The email provider refused the email: status={response.status_code} error={_field(response, 'name')}."
         )
     logger.info("email_sent purpose=%s id=%s", purpose, _field(response, "id"))
-    analytics.record("email_sent", purpose=purpose, seconds=_since(started))
-
-
-def _since(started: float) -> float:
-    return round(time.monotonic() - started, 2)
+    analytics.record("email_sent", purpose=purpose, seconds=analytics.since(started))
 
 
 def _field(response: httpx.Response, key: str) -> str:

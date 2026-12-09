@@ -39,7 +39,7 @@ from enrollment import (
     use_prompt,
 )
 from enrollment_window import may_enroll
-from identity_check import IdentityUnavailable
+from identity_check import ServiceMisconfigured
 from login_lockout import clear_failures
 from rate_limit import count_client_request, count_request
 from recovery import clear_grant, in_recovery_session, replaced_email
@@ -139,13 +139,23 @@ def add_enrollment_sample(
     # Checked before the model-service call, so a misconfigured server
     # fails straight away instead of after the user has recorded.
     if embed is None:
-        raise IdentityUnavailable("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
+        raise ServiceMisconfigured("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
     if not config.VOICEPRINT_KEY:
-        raise IdentityUnavailable("VOICEPRINT_KEY is not set.")
+        raise ServiceMisconfigured("VOICEPRINT_KEY is not set.")
 
     earlier = accepted_samples(enrollments, user_id)
     try:
-        sample = timed_embed(embed, recording, f"sample.{extension}", user_id, "enroll")
+        # The answer is checked there (quality measures, a liveness model,
+        # the earlier samples' size), so an unusable one counts as such.
+        sample = timed_embed(
+            embed,
+            recording,
+            f"sample.{extension}",
+            user_id,
+            "enroll",
+            expected_size=len(earlier[0]) if earlier else None,
+            needs_quality=True,
+        )
     except AudioNotUnderstood:
         _log(user_id, "unreadable", None, None, None)
         track(
@@ -155,13 +165,6 @@ def add_enrollment_sample(
             details=_sample_details(started, extension, size, None, len(earlier)),
         )
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=UNREADABLE_MESSAGE)
-
-    if sample.speech_seconds is None or sample.clipped_share is None:
-        raise IdentityUnavailable("The model service is too old to measure recording quality.")
-    if sample.liveness_model is None:
-        raise IdentityUnavailable("The model service is too old to check liveness.")
-    if earlier and len(earlier[0]) != len(sample.vector):
-        raise IdentityUnavailable("The embedding doesn't match the earlier samples' model.")
 
     problem, similarity = sample_problem(sample, earlier)
     content = None
@@ -356,12 +359,7 @@ def _sample_details(started: float, extension: str, size: int, sample: Embedding
     """What the dashboards get about one enrollment sample (#278), PostHog
     only: how it sounded and how far along setup is. Never the similarity."""
     return {
-        "seconds": round(time.monotonic() - started, 2),
-        "format": extension,
-        "bytes": size,
-        "speech_seconds": None if sample is None else sample.speech_seconds,
-        "clipped_share": None if sample is None else sample.clipped_share,
-        "liveness_model": None if sample is None else sample.liveness_model,
+        **analytics.recording_details(started, extension, size, sample),
         "samples_accepted": accepted,
         "samples_required": config.ENROLL_SAMPLES_REQUIRED,
     }

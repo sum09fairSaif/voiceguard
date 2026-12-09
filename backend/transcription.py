@@ -81,7 +81,8 @@ def transcribe_and_log(
     user_id: str,
     attempt_id: str,
     logger: logging.Logger,
-    purpose: str = "verify",
+    *,
+    purpose: str,
 ) -> str:
     """Transcribe the recording and log one line per paid speech-to-text
     call, so spend can be traced to a user. Never logs the audio, the
@@ -103,12 +104,12 @@ def transcribe_and_log(
         error = exc.details
         raise
     finally:
-        seconds = time.monotonic() - started
+        seconds = analytics.since(started)
         analytics.record(
             "speech_to_text_call",
             user_id,
             outcome=outcome,
-            seconds=round(seconds, 2),
+            seconds=seconds,
             format=filename.rsplit(".", 1)[-1],
             purpose=purpose,
             model=config.WHISPER_MODEL,

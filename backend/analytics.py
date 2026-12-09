@@ -68,14 +68,15 @@ FIELDS: dict[str, frozenset[str]] = {
 # often.
 HEALTH_EVERY_SECONDS = 600
 # Events anyone can cause in a flood, some before any rate limit (a request
-# from another site, a made-up token): each goes at most BURST_LIMIT times a
-# minute, whatever its reason, so a flood can't fill PostHog's queue and push
-# out the security events.
+# from another site, a made-up token): each kind (event and reason, or event
+# and part) goes at most BURST_LIMIT times a minute, so a flood can't fill
+# PostHog's queue and push out the security events, and a flood of one kind
+# can't hide the others.
 BURST_LIMIT = 60
 BURSTY = frozenset({"session_refused", "passage_refused", "service_unavailable"})
 _lock = threading.Lock()
 _last_warned: dict[tuple, float] = {}
-_burst: dict[str, tuple[int, int]] = {}  # event -> (minute, count)
+_burst: dict[tuple, tuple[int, int]] = {}  # (event, reason or part) -> (minute, count)
 
 
 def route_of(request) -> str:
@@ -85,22 +86,41 @@ def route_of(request) -> str:
     return getattr(request.scope.get("route"), "path", None) or "unknown"
 
 
+def since(started: float) -> float:
+    """Seconds since `started` (a time.monotonic() reading), for an event."""
+    return round(time.monotonic() - started, 2)
+
+
 def _warned_lately(problem: tuple) -> bool:
     # Called with _lock held.
     last = _last_warned.get(problem)
     return last is not None and time.monotonic() - last < HEALTH_EVERY_SECONDS
 
 
-def _within_burst(event: str) -> bool:
+def _within_burst(kind: tuple) -> bool:
     minute = int(time.monotonic() // 60)
     with _lock:
-        seen_minute, count = _burst.get(event, (minute, 0))
+        seen_minute, count = _burst.get(kind, (minute, 0))
         if seen_minute != minute:
             count = 0
         if count >= BURST_LIMIT:
             return False
-        _burst[event] = (minute, count + 1)
+        _burst[kind] = (minute, count + 1)
         return True
+
+
+def recording_details(started: float, extension: str, size: int, embedding) -> dict:
+    """What a voice check and an enrollment sample both report about the
+    recording (#278): time from upload, format, size and how it sounded.
+    `embedding` is the model service's answer, or None if there isn't one."""
+    return {
+        "seconds": since(started),
+        "format": extension,
+        "bytes": size,
+        "speech_seconds": None if embedding is None else embedding.speech_seconds,
+        "clipped_share": None if embedding is None else embedding.clipped_share,
+        "liveness_model": None if embedding is None else embedding.liveness_model,
+    }
 
 
 def record(event: str, user_id: str | None = None, **fields) -> None:
@@ -127,7 +147,10 @@ def record(event: str, user_id: str | None = None, **fields) -> None:
                 if audit._enqueue(event, audit.hashed(user_id), None, properties):
                     _last_warned[problem] = time.monotonic()
             return
-        if event in BURSTY and not _within_burst(event):
+        # The reason or part has been cleaned to a short word from our own
+        # code, so there are only ever a few kinds.
+        kind = (event, properties.get("reason") or properties.get("part"))
+        if event in BURSTY and not _within_burst(kind):
             return
         audit._enqueue(event, audit.hashed(user_id), None, properties)
     except Exception as exc:  # noqa: BLE001  recording must never fail the request

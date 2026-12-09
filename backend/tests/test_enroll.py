@@ -644,7 +644,7 @@ def test_model_service_outage_logs_which_part_failed_and_why(client, embedder, c
 
     assert "ConnectError" not in response.text
     [line] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == "voiceguard"]
-    assert "path=/api/enroll/samples part=voice-model" in line
+    assert "path=/api/enroll/samples part=model_service" in line
     assert "ConnectError status=-" in line
 
 

@@ -89,7 +89,7 @@ def test_operational_events_are_not_security_events():
 def test_a_model_service_call_is_timed_and_its_outcome_sent(sent):
     from embedding import Embedding, timed_embed
 
-    result = Embedding(vector=[1.0], speech_seconds=1.0, clipped_share=0.0)
+    result = Embedding(vector=[1.0], speech_seconds=1.0, clipped_share=0.0, liveness_model="aasist-xlsr-tune")
 
     assert timed_embed(lambda audio, name: result, b"x", "a.webm", "u1", "enroll") is result
 
@@ -127,7 +127,13 @@ def test_a_speech_to_text_call_is_sent_without_the_words(sent, purpose):
     from transcription import transcribe_and_log
 
     transcribe_and_log(
-        lambda audio, name: "the secret passage", b"x", "attempt.webm", "u1", "a1", logging.getLogger("t"), purpose
+        lambda audio, name: "the secret passage",
+        b"x",
+        "attempt.webm",
+        "u1",
+        "a1",
+        logging.getLogger("t"),
+        purpose=purpose,
     )
 
     ((event, user, _reason, fields),) = sent
@@ -175,6 +181,8 @@ def test_an_outage_says_which_part_and_route_never_the_address(sent, client, mon
     [
         ("voice_check_unavailable", "TranscriptionUnavailable", "speech_to_text"),
         ("voice_check_unavailable", "IdentityUnavailable", "model_service"),
+        ("voice_check_unavailable", "ServiceMisconfigured", "config"),
+        ("voice_check_unavailable", "ModelMismatch", "model_mismatch"),
         ("email_unavailable", "EmailUnavailable", "email"),
         ("not_configured", "NotConfigured", "config"),
         ("budget_used_up", "BudgetUsedUp", "budget"),
@@ -185,13 +193,15 @@ def test_each_kind_of_outage_names_its_part(sent, handler, exc, part):
 
     import main
     from email_sender import EmailUnavailable
-    from identity_check import IdentityUnavailable
+    from identity_check import IdentityUnavailable, ModelMismatch, ServiceMisconfigured
     from transcription import TranscriptionUnavailable
     from transcription_budget import BudgetUsedUp
 
     errors = {
         "TranscriptionUnavailable": lambda: TranscriptionUnavailable("down", "-"),
         "IdentityUnavailable": lambda: IdentityUnavailable("down"),
+        "ServiceMisconfigured": lambda: ServiceMisconfigured("VOICEPRINT_KEY is not set."),
+        "ModelMismatch": lambda: ModelMismatch("too old"),
         "EmailUnavailable": lambda: EmailUnavailable("down"),
         "NotConfigured": lambda: config.NotConfigured("X is not set"),
         "BudgetUsedUp": lambda: BudgetUsedUp(60),
@@ -447,14 +457,20 @@ def test_a_warning_dropped_from_a_full_queue_doesnt_silence_the_next(monkeypatch
     assert len(queued) == 2
 
 
-def test_a_flood_is_capped_per_event_whatever_the_reason(sent, monkeypatch):
+def test_a_flood_of_one_kind_is_capped_without_hiding_the_others(sent, monkeypatch):
     monkeypatch.setattr(analytics.time, "monotonic", lambda: 120.0)
 
-    for i in range(analytics.BURST_LIMIT + 20):
-        analytics.record("session_refused", reason="other_site" if i % 2 else "invalid")
-    analytics.record("passage_refused", reason="used", purpose="verify")  # its own cap
+    for _ in range(analytics.BURST_LIMIT + 20):
+        analytics.record("session_refused", reason="other_site")
+        analytics.record("service_unavailable", part="paused_signups", path="/api/auth/signup")
+    analytics.record("session_refused", reason="signed_out", path="/api/me")
+    analytics.record("service_unavailable", part="database", path="/api/verify")
+    analytics.record("passage_refused", reason="used", purpose="verify")
 
-    assert len(_fields(sent, "session_refused")) == analytics.BURST_LIMIT
+    refused = [f["reason"] for f in _fields(sent, "session_refused")]
+    outages = [f["part"] for f in _fields(sent, "service_unavailable")]
+    assert refused.count("other_site") == analytics.BURST_LIMIT and refused.count("signed_out") == 1
+    assert outages.count("paused_signups") == analytics.BURST_LIMIT and outages.count("database") == 1
     assert len(_fields(sent, "passage_refused")) == 1
 
 
@@ -504,6 +520,9 @@ def test_a_refused_passage_says_why(passages):
     past = now - timedelta(minutes=1)
     assert refusal_reason(passages, _passage(passages, used_at=now), "u1") == "used"
     assert refusal_reason(passages, _passage(passages, replaced_at=now), "u1") == "replaced"
+    # Marked used before the stamps existed: a check or a newer passage, can't tell which.
+    assert refusal_reason(passages, _passage(passages, used=True), "u1") == "used_or_replaced"
+    assert refusal_reason(passages, _passage(passages, used=True, expires_at=past), "u1") == "expired"
     assert refusal_reason(passages, _passage(passages, expires_at=past), "u1") == "expired"
     # Ran out first, then replaced: it was refused for running out.
     assert refusal_reason(passages, _passage(passages, expires_at=past, replaced_at=now), "u1") == "expired"
@@ -559,7 +578,7 @@ def test_a_check_against_a_replaced_voice_id_is_outdated(sent, revoked, new_acco
     claims = jwt.decode(create_access_token(user), options={"verify_signature": False})
 
     with pytest.raises(HTTPException):
-        _ensure_still_counts(revoked, claims, voiceprints, user, before)
+        _ensure_still_counts(revoked, claims, voiceprints, user, before, "/api/verify")
 
     assert _fields(sent, "session_refused") == [{"reason": "outdated", "path": "/api/verify"}]
 
@@ -571,7 +590,7 @@ def test_service_calls_name_the_model_that_answered(sent, monkeypatch):
     from transcription import transcribe_and_log
 
     monkeypatch.setattr(config, "WHISPER_MODEL", "whisper-1")
-    transcribe_and_log(lambda a, n: "words", b"x", "a.webm", "u1", "a1", logging.getLogger("t"))
+    transcribe_and_log(lambda a, n: "words", b"x", "a.webm", "u1", "a1", logging.getLogger("t"), purpose="verify")
     answer = Embedding(vector=[1.0], speech_seconds=1.0, clipped_share=0.0, liveness_model="aasist-xlsr-tune")
     timed_embed(lambda a, n: answer, b"x", "a.webm", "u1", "verify")
 
@@ -606,3 +625,72 @@ def test_a_health_warning_is_checked_queued_and_marked_in_one_step(monkeypatch):
     analytics.record("health_warning", kind="switch_unreadable", name="signups")
 
     assert held == [True]
+
+
+@pytest.mark.parametrize(
+    ("answer", "kwargs"),
+    [
+        ({"liveness_model": None}, {}),
+        ({"speech_seconds": None}, {"needs_quality": True}),
+        ({}, {"expected_size": 3}),
+    ],
+    ids=["no_liveness_model", "no_quality_measures", "wrong_size"],
+)
+def test_an_unusable_answer_from_the_model_service_is_not_counted_as_working(sent, answer, kwargs):
+    from embedding import Embedding, timed_embed
+    from identity_check import ModelMismatch
+
+    fields = {"vector": [1.0], "speech_seconds": 1.0, "clipped_share": 0.0, "liveness_model": "aasist-xlsr-tune"}
+    result = Embedding(**{**fields, **answer})
+
+    with pytest.raises(ModelMismatch):
+        timed_embed(lambda audio, name: result, b"x", "a.webm", "u1", "enroll", **kwargs)
+
+    [call] = _fields(sent, "model_service_call")
+    assert call["outcome"] == "unusable"
+    # Which build answered, so a rollback shows on the dashboard.
+    assert call["liveness_model"] == answer.get("liveness_model", "aasist-xlsr-tune")
+
+
+def test_a_usable_answer_of_the_expected_size_is_ok(sent):
+    from embedding import Embedding, timed_embed
+
+    result = Embedding(vector=[1.0, 0.0], speech_seconds=1.0, clipped_share=0.0, liveness_model="aasist-xlsr-tune")
+
+    timed_embed(lambda audio, name: result, b"x", "a.webm", "u1", "verify", expected_size=2, needs_quality=True)
+
+    assert _fields(sent, "model_service_call")[0]["outcome"] == "ok"
+
+
+def test_a_voice_check_and_an_enrollment_sample_describe_the_recording_alike(monkeypatch):
+    from embedding import Embedding
+    from routers.enroll import _sample_details
+
+    monkeypatch.setattr(analytics.time, "monotonic", lambda: 5.0)
+    answer = Embedding(vector=[1.0], speech_seconds=2.0, clipped_share=0.1, liveness_model="aasist-xlsr-tune")
+    shared = analytics.recording_details(1.0, "webm", 10, answer)
+
+    assert shared == {
+        "seconds": 4.0,
+        "format": "webm",
+        "bytes": 10,
+        "speech_seconds": 2.0,
+        "clipped_share": 0.1,
+        "liveness_model": "aasist-xlsr-tune",
+    }
+    assert shared.items() <= _sample_details(1.0, "webm", 10, answer, 1).items()
+
+
+def test_the_time_since_a_start_is_rounded(monkeypatch):
+    monkeypatch.setattr(analytics.time, "monotonic", lambda: 12.3456)
+
+    assert analytics.since(10.0) == 2.35
+
+
+def test_speech_to_text_calls_must_say_what_they_were_for():
+    import inspect
+
+    from transcription import transcribe_and_log
+
+    purpose = inspect.signature(transcribe_and_log).parameters["purpose"]
+    assert purpose.default is inspect.Parameter.empty

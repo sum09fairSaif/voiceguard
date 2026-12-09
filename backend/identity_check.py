@@ -7,6 +7,23 @@ import config
 class IdentityUnavailable(Exception):
     """The identity check isn't set up or can't be reached right now."""
 
+    # Which part the dashboards blame for the 503 (#278).
+    part = "model_service"
+
+
+class ServiceMisconfigured(IdentityUnavailable):
+    """A setting the voice model needs is missing or wrong; the model
+    service may never have been called."""
+
+    part = "config"
+
+
+class ModelMismatch(IdentityUnavailable):
+    """The model service answered, but from a build this server can't use:
+    too old, or running a different model."""
+
+    part = "model_mismatch"
+
 
 @dataclass(frozen=True)
 class IdentityResult:

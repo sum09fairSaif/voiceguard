@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pymongo.collection import Collection
 from pymongo.errors import DuplicateKeyError
 
+import analytics
 import config
 import switches
 from audit import hashed, track
@@ -412,7 +413,7 @@ def logout(
     try:
         if token is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Please sign in first.")
-        claims = claims_for(token, revoked, path="/api/auth/logout")
+        claims = claims_for(token, revoked, path=analytics.route_of(request))
     except HTTPException as exc:
         refused = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
         clear_session_cookie(refused)

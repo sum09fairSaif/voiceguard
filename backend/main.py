@@ -115,13 +115,11 @@ def database_error(request: Request, exc: PyMongoError) -> JSONResponse:
 @app.exception_handler(IdentityUnavailable)
 def voice_check_unavailable(request: Request, exc: Exception) -> JSONResponse:
     # The log says which part failed and why; the user just hears it's down.
-    part = "speech-to-text" if isinstance(exc, TranscriptionUnavailable) else "voice-model"
+    # A missing setting or a model service on the wrong build isn't an
+    # outage of the service itself, so it says so (#278).
+    part = "speech_to_text" if isinstance(exc, TranscriptionUnavailable) else getattr(exc, "part", "model_service")
     logger.warning("voice_check_unavailable path=%s part=%s reason=%s", request.url.path, part, exc)
-    analytics.record(
-        "service_unavailable",
-        part="speech_to_text" if part == "speech-to-text" else "model_service",
-        path=analytics.route_of(request),
-    )
+    analytics.record("service_unavailable", part=part, path=analytics.route_of(request))
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": "Voice checks are temporarily unavailable. Please try again shortly."},
