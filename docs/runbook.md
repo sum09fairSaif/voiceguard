@@ -38,12 +38,12 @@ Who is watching, and when, is in the team's own rota (not in this repo).
   | Event | Means |
   |---|---|
   | `api_started` | The API started; `version` is the deployed commit, so it shows whether Render runs the latest release |
-  | `service_unavailable` | A request got a 503; `part` says why (database, speech_to_text, model_service, email, budget, config, or `paused_<switch>`: someone turned away by a pause) and `path` which route. At most 60 a minute are sent |
-  | `speech_to_text_call` / `model_service_call` | Each call's `outcome` and `seconds`, and the model (`model`, `liveness_model`): slow or failing outside services, and which model is really live |
-  | `passage_refused` | `reason` `used` is what a replayed request looks like; `replaced` and `expired` are ordinary. At most 60 a minute |
+  | `service_unavailable` | A request got a 503; `part` says why (database, speech_to_text, model_service, email, budget, config, model_mismatch, or `paused_<switch>`: someone turned away by a pause) and `path` which route. `config` is a missing or wrong setting (e.g. `VOICEPRINT_KEY`), not an outage; `model_mismatch` means the model service answered from a build we can't use (too old, or a different model), so check the Space. At most 60 a minute of each part |
+  | `speech_to_text_call` / `model_service_call` | Each call's `outcome` and `seconds`, and the model (`model`, `liveness_model`): slow or failing outside services, and which model is really live. A model-service `outcome` of `unusable` means it answered, but with something we can't use (see `model_mismatch` above) |
+  | `passage_refused` | `reason` `used` is what a replayed request looks like; `replaced` and `expired` are ordinary; `used_or_replaced` is a passage handed out before this was recorded (either one, can't tell which), so only right after a release; `not_found` is no such passage for that account; `unknown` means the database couldn't say. At most 60 a minute of each reason |
   | `email_not_sent` | An email failed; `purpose` says which kind, `reason` why |
   | `health_warning` | `kind` is `switch_unreadable`, `client_address_missing` or `audit_not_saved` (the same as the log lines above); each problem at most once every 10 minutes |
-  | `session_refused` | Refused sessions by `reason` and `path`; a burst of `invalid` or `other_site` may be someone probing. At most 60 a minute, so the count tops out during a flood |
+  | `session_refused` | Refused sessions by `reason` and `path`; a burst of `invalid` or `other_site` may be someone probing. At most 60 a minute of each reason, so that count tops out during a flood while the other reasons still come through |
 
 - **The pause switches:** `python scripts/switch.py status` (see below).
 
