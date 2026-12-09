@@ -15,11 +15,13 @@ of email it was and Resend's id for it, enough to look it up in Resend.
 
 import logging
 import re
+import time
 from collections.abc import Callable
 from functools import partial
 
 import httpx
 
+import analytics
 import config
 
 RESEND_URL = "https://api.resend.com/emails"
@@ -39,6 +41,7 @@ EmailSender = Callable[[str, str, str, str], None]
 
 def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purpose: str) -> None:
     """Send one plain-text email. Raises EmailUnavailable if it wasn't accepted."""
+    started = time.monotonic()
     try:
         with httpx.Client(timeout=TIMEOUT_SECONDS) as client:
             response = client.post(
@@ -48,12 +51,21 @@ def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purp
             )
     except httpx.HTTPError as exc:
         # The type only: the error's text could carry the request.
+        analytics.record("email_not_sent", purpose=purpose, reason="unreachable", seconds=analytics.since(started))
         raise EmailUnavailable(f"The email provider can't be reached: {type(exc).__name__}.") from exc
-    if response.status_code >= 400:
+    # Only a 2xx is accepted: a redirect isn't followed, so it isn't sent.
+    if not response.is_success:
+        analytics.record(
+            "email_not_sent",
+            purpose=purpose,
+            reason=f"refused_{response.status_code}",
+            seconds=analytics.since(started),
+        )
         raise EmailUnavailable(
             f"The email provider refused the email: status={response.status_code} error={_field(response, 'name')}."
         )
     logger.info("email_sent purpose=%s id=%s", purpose, _field(response, "id"))
+    analytics.record("email_sent", purpose=purpose, seconds=analytics.since(started))
 
 
 def _field(response: httpx.Response, key: str) -> str:

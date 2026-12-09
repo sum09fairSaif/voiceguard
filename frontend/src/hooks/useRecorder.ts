@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { track } from "../posthog";
 
 export type RecorderStatus = "idle" | "requesting" | "recording" | "recorded" | "error";
 
@@ -20,26 +21,32 @@ function pickMimeType(): string {
   return PREFERRED_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) ?? "";
 }
 
-function microphoneError(error: unknown): string {
+type RecorderProblem = keyof typeof RECORDER_MESSAGES;
+
+function microphoneProblem(error: unknown): RecorderProblem {
   const name = error instanceof DOMException ? error.name : "";
   switch (name) {
     case "NotAllowedError":
     case "SecurityError":
-      return RECORDER_MESSAGES.denied;
+      return "denied";
     case "NotFoundError":
     case "OverconstrainedError":
-      return RECORDER_MESSAGES.noMicrophone;
+      return "noMicrophone";
     case "NotReadableError":
-      return RECORDER_MESSAGES.busy;
+      return "busy";
     default:
-      return RECORDER_MESSAGES.failed;
+      return "failed";
   }
 }
 
 // Records one short clip from the microphone. Permission is only asked for
 // when recording starts, the clip stays in memory, and the microphone is
 // released as soon as recording stops.
-export function useRecorder({ maxSeconds = 15 }: { maxSeconds?: number } = {}) {
+// `purpose` says, on the dashboards, where a microphone problem happened (#278).
+export function useRecorder({
+  maxSeconds = 15,
+  purpose = "verify",
+}: { maxSeconds?: number; purpose?: "verify" | "enroll" } = {}) {
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [error, setError] = useState("");
   const [elapsed, setElapsed] = useState(0);
@@ -69,14 +76,24 @@ export function useRecorder({ maxSeconds = 15 }: { maxSeconds?: number } = {}) {
     releaseMicrophone();
   }, [releaseMicrophone]);
 
+  // Shows the message, and counts the problem for the dashboards: its name
+  // only (#278).
+  const fail = useCallback(
+    (problem: RecorderProblem) => {
+      setStatus("error");
+      setError(RECORDER_MESSAGES[problem]);
+      track("microphone_problem", { kind: problem, purpose });
+    },
+    [purpose],
+  );
+
   const start = useCallback(async () => {
     const generation = ++generationRef.current;
     setError("");
     setRecording(null);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       // Also the case on a page that isn't https or localhost.
-      setStatus("error");
-      setError(RECORDER_MESSAGES.unsupported);
+      fail("unsupported");
       return;
     }
 
@@ -86,8 +103,7 @@ export function useRecorder({ maxSeconds = 15 }: { maxSeconds?: number } = {}) {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
       if (generation !== generationRef.current) return;
-      setStatus("error");
-      setError(microphoneError(err));
+      fail(microphoneProblem(err));
       return;
     }
     if (generation !== generationRef.current) {
@@ -107,8 +123,7 @@ export function useRecorder({ maxSeconds = 15 }: { maxSeconds?: number } = {}) {
       releaseMicrophone();
       const clip = new Blob(chunks, { type: recorder.mimeType || mimeType || "audio/webm" });
       if (clip.size === 0) {
-        setStatus("error");
-        setError(RECORDER_MESSAGES.empty);
+        fail("empty");
         return;
       }
       setRecording(clip);
@@ -118,7 +133,7 @@ export function useRecorder({ maxSeconds = 15 }: { maxSeconds?: number } = {}) {
     recorder.start();
     setElapsed(0);
     setStatus("recording");
-  }, [releaseMicrophone]);
+  }, [releaseMicrophone, fail]);
 
   const stop = useCallback(() => {
     if (recorderRef.current?.state === "recording") recorderRef.current.stop();

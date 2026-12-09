@@ -7,12 +7,12 @@ from cryptography.fernet import Fernet, InvalidToken
 from pymongo.collection import Collection
 
 import config
-from identity_check import IdentityUnavailable
+from identity_check import ServiceMisconfigured
 
 
 def _cipher() -> Fernet:
     if not config.VOICEPRINT_KEY:
-        raise IdentityUnavailable("VOICEPRINT_KEY is not set.")
+        raise ServiceMisconfigured("VOICEPRINT_KEY is not set.")
     return Fernet(config.VOICEPRINT_KEY)
 
 
@@ -25,7 +25,7 @@ def decrypt_embedding(encrypted: bytes) -> list[float]:
         return json.loads(_cipher().decrypt(encrypted))
     except InvalidToken as exc:
         # Wrong or rotated key: a server problem, not the user's fault.
-        raise IdentityUnavailable("The voiceprint couldn't be decrypted.") from exc
+        raise ServiceMisconfigured("The voiceprint couldn't be decrypted.") from exc
 
 
 def build_voiceprint(embeddings: list[list[float]]) -> list[float]:

@@ -21,6 +21,7 @@ import logging
 
 from fastapi import Request
 
+import analytics
 import config
 
 logger = logging.getLogger("voiceguard.client")
@@ -61,6 +62,7 @@ def client_address(request: Request) -> str | None:
             # Once per process: means CLIENT_IP_SOURCE doesn't match what the
             # proxies send, so per-client limits are off until it's fixed.
             logger.warning("client_address_missing source=%s per-client limits skipped", source)
+            analytics.record("health_warning", kind="client_address_missing")
             _warned_missing = True
         return None
     return address

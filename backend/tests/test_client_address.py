@@ -5,6 +5,7 @@ from starlette.requests import Request
 
 import client_address as module
 import config
+import posthog_queue
 from client_address import client_address, client_key
 
 
@@ -140,7 +141,7 @@ def test_key_cant_be_compared_with_the_audit_stand_ins(monkeypatch):
     use(monkeypatch, "cf-connecting-ip")
 
     assert client_key(request({"CF-Connecting-IP": "203.0.113.7"})) != audit.hashed("203.0.113.7")[:32]
-    assert module._key() != audit._hash_key()
+    assert module._key() != posthog_queue._hash_key()
 
 
 def test_ipv6_addresses_are_keyed_too(monkeypatch):

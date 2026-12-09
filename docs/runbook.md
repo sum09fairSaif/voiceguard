@@ -29,7 +29,21 @@ Who is watching, and when, is in the team's own rota (not in this repo).
   | `client_address_missing` | Per-client limits can't tell clients apart (check `CLIENT_IP_SOURCE`) |
   | `switch_unreadable` | A pause switch couldn't be read; the last value is kept |
   | `email_unavailable` | Sending email is failing |
+  | `audit_not_recorded` | A security event wasn't saved, or didn't reach PostHog |
   | `Server not configured` | A required setting is missing on the server |
+
+- **PostHog** (team project): the backend's events, without personal data
+  (#278). Worth checking:
+
+  | Event | Means |
+  |---|---|
+  | `api_started` | The API started; `version` is the deployed commit, so it shows whether Render runs the latest release |
+  | `service_unavailable` | A request got a 503; `part` says why (database, speech_to_text, model_service, email, budget, config, model_mismatch, or `paused_<switch>`: someone turned away by a pause) and `path` which route. `config` is a missing or wrong setting (e.g. `VOICEPRINT_KEY`), not an outage; `model_mismatch` means the model service answered from a build we can't use (too old, or a different model), so check the Space. At most 60 a minute of each part |
+  | `speech_to_text_call` / `model_service_call` | Each call's `outcome` (`ok`, `unreadable`, `unavailable` or `error`; the model service also `unusable`: it answered, but with something we can't use, see `model_mismatch` above) and `seconds`, and the model (`model`, `liveness_model`): slow or failing outside services, and which model is really live |
+  | `passage_refused` | For a voice check, `reason` `used` is what a replayed request looks like. The app always asks for a new passage after a 503, so a `used` isn't the app retrying after an outage, and a spike of `used` during one still deserves a look; `replaced` and `expired` are ordinary; `used_or_replaced` is a passage handed out before this was recorded (either one, can't tell which), so only right after a release; `not_found` is no such passage for that account; `unknown` means the database couldn't say. For enrollment, `reason` is `expired_or_used` (which one isn't looked up). At most 60 a minute of each reason |
+  | `email_not_sent` | An email failed; `purpose` says which kind, `reason` why |
+  | `health_warning` | `kind` is `switch_unreadable`, `client_address_missing` or `audit_not_saved` (the same as the log lines above); each problem at most once every 10 minutes |
+  | `session_refused` | Refused sessions by `reason` and `path`; a burst of `invalid` or `other_site` may be someone probing. At most 60 a minute of each reason, so that count tops out during a flood while the other reasons still come through |
 
 - **The pause switches:** `python scripts/switch.py status` (see below).
 
@@ -50,8 +64,8 @@ is paused for now.
 takes up to 30 seconds to apply, so wait that long before pausing `enrollment`.
 A new account can only set up its Voice ID within 30 minutes of signing up, or of
 confirming its email when confirmation is on, so anyone whose 30 minutes start
-while enrollment is paused misses that window for good (until account recovery
-exists). A `signups` pause holds both signing up and confirming (see below).
+while enrollment is paused misses that window for good (recovery only replaces
+a Voice ID that already exists). A `signups` pause holds both signing up and confirming (see below).
 Turn them back on the other way round: `enrollment` first, wait 30 seconds, then
 `signups`, so no new account starts its 30 minutes while enrollment is still off.
 `switch.py` warns when enrollment is off and sign-ups are on.
@@ -68,11 +82,11 @@ expires (15 minutes), and after that they ask for a new one. An account that
 never confirms is deleted after 24 hours, so in a pause longer than that, some
 people will need to sign up again.
 
-**Pausing `enrollment` also pauses recording a new Voice ID** (#20). Once failed
-voice checks have paused someone's checks, they can ask for an emailed code and
-record a new Voice ID; a confirmed code opens 30 minutes for that, so both the
-code and the recording wait until enrollment is back. Their old Voice ID keeps
-working meanwhile.
+**Pausing `enrollment` also pauses replacing a Voice ID** (#20, #252). Once
+failed voice checks have paused someone's checks, or from Settings, they can
+ask for an emailed code and record a new Voice ID; a confirmed code opens 30
+minutes for that, so both the code and the recording wait until enrollment is
+back. Their old Voice ID keeps working meanwhile.
 
 From `backend/`, with the virtual environment active and the team `.env`:
 
@@ -83,7 +97,9 @@ python scripts/switch.py signups on  --by <your name> --reason "<why>"
 ```
 
 The API picks a change up within 30 seconds, as long as it can read the database.
-Each change keeps who, when and why. If the database can't be read, the API keeps
+Each change keeps who, when and why, and is also recorded as a security event
+(`switch_paused` / `switch_resumed`); the script warns if that event couldn't be
+saved or didn't reach PostHog. The switch itself has changed either way. If the database can't be read, the API keeps
 the last value it read (`switch_unreadable` in the log), or leaves the part on if
 it hasn't read one since it started. Backup for that case: on the server, set
 `SIGNUPS_ENABLED`, `VOICE_CHECKS_ENABLED` or `ENROLLMENT_ENABLED` to `false` and
@@ -129,35 +145,26 @@ an address at the hosting edge needs the hosting account owner.
 
 | Secret | What to do | Side effect |
 |---|---|---|
-| `JWT_SECRET` | New long random value on the server, redeploy | Everyone is signed out |
+| `JWT_SECRET` | New long random value on the server, redeploy | Everyone is signed out. Email confirmation and Voice ID recovery codes already sent stop working (people ask for a new one). Sign-in lockouts and the per-client and per-email limits start over, and older security events no longer show on anyone's Activity screen (all are keyed with it) |
 | Database password | Change it in the database host, then on the server and in the team `.env` | Brief outage while switching |
 | Speech-to-text API key | New key in the provider's dashboard, then on the server; delete the old one | None |
 | `EMAIL_API_KEY` (email sending) | New key in the email provider's dashboard, then on the server; delete the old one | Emails fail until the new key is set |
 | `EMBEDDING_SERVICE_HF_TOKEN` (model service access) | New token in the model host's settings, then on the server; delete the old one | Voice checks fail until the new token is set |
 | `EMBEDDING_SERVICE_TOKEN` | New value on both the server and the model service | Voice checks fail until both match |
-| `VOICEPRINT_KEY` | **Don't just replace it**: existing voiceprints can't be read with a new key. Re-encrypt them first (not built yet) or everyone must re-enroll | Voice checks fail for enrolled users |
+| `VOICEPRINT_KEY` | **Don't just replace it**: existing voiceprints can't be read with a new key. Re-encrypt them first (there's no tool for this) or everyone must re-enroll | Voice checks fail for enrolled users |
 
 **Something else is wrong and you're not sure.** Pausing is safe and reversible:
 pause the part that's misbehaving, then tell the team.
 
 ## One-off steps after a deploy
 
-**After the release with #270 (keyed email hashes).** Once it's live on
-Render, from `backend/` with the venv active and the team's `.env`:
-
-    python scripts/clear_address_counters.py          # counts only
-    python scripts/clear_address_counters.py --yes    # deletes
-
-It deletes the sign-in lockout records and per-address email-code and
-reset-request counters left from before #270, which were kept under a plain
-hash of the email address. Deleting them now, instead of waiting up to an hour
-for them to expire, means no copy of the database can match them against a
-list of addresses. It costs nothing more than the deploy: those old rows
-stopped counting when the keys changed.
-
-It keeps every lockout and counter made since the deploy (they're marked
-`keyed: true`), so there's no need to pause anything first: an active lockout
-or count is never reset, whenever it runs. Running it again is harmless.
+**After the release with #270 (keyed email hashes),** released 2026-12-07 in
+#273. Sign-in lockout records and per-address email-code and reset-request
+counters from before it were kept under a plain hash of the email address.
+They stopped counting at the deploy, when the keys changed, and expired on
+their own within about an hour. `scripts/clear_address_counters.py` deletes
+any such rows sooner (`--yes` to delete; without it, it only counts them) and
+keeps every lockout and counter made since (marked `keyed: true`).
 
 ## Who to tell
 

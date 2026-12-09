@@ -173,6 +173,16 @@ def _audit_in_memory(audit_events):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_analytics_caps():
+    # The flood caps (#278) count per process; every test starts at zero.
+    import analytics
+
+    analytics._burst.clear()
+    analytics._last_warned.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _a_server_secret(monkeypatch):
     # Keyed hashes (keyed_hash.py) refuse an empty JWT_SECRET, and CI sets
     # none: every test gets a random one, as the client fixture always did.

@@ -12,9 +12,16 @@ export const EVENT_FIELDS = {
   voice_id_sample_saved: ['samples_accepted', 'samples_required'],
   voice_id_enrollment_restarted: [],
   voice_id_enrollment_completed: [],
-  voice_verification_submitted: [],
+  // Whole seconds recorded, as the screen counted them (#278).
+  voice_verification_submitted: ['duration_seconds'],
   // The per-check outcomes are null unless the server is set to show them (#112).
   voice_verification_completed: ['decision', 'identity', 'liveness', 'content_passed'],
+  // Why the microphone couldn't record: one of RECORDER_MESSAGES' names (#278).
+  // purpose: verify or enroll.
+  microphone_problem: ['kind', 'purpose'],
+  // The result screen's button (home, retry or done) and the outcome it
+  // followed (#278).
+  result_action: ['action', 'decision'],
 } as const satisfies Record<string, readonly string[]>
 
 export type AnalyticsEvent = keyof typeof EVENT_FIELDS
@@ -47,16 +54,23 @@ export function stripUrlFragments(event: CaptureResult | null): CaptureResult | 
   return event
 }
 
+// What posthog-js itself puts in every event's properties without a "$":
+// the project token and the (stand-in) id of the person. Without them
+// PostHog discards the event (#278). Kept on every event, so no app event
+// may have a field of either name (a test checks): it would get through too.
+export const DELIVERY_FIELDS: ReadonlySet<string> = new Set(['token', 'distinct_id'])
+
 // The last check before anything leaves the browser: an event that isn't on
 // the list is dropped, and our own events lose any field that isn't theirs.
-// PostHog's own "$" fields (browser, screen size, page address) stay.
+// PostHog's own "$" fields (browser, screen size, page address) and its
+// delivery fields stay.
 export function onlyListedEvents(event: CaptureResult | null): CaptureResult | null {
   if (!event) return event
   if (POSTHOG_EVENTS.has(event.event)) return event
   if (!Object.hasOwn(EVENT_FIELDS, event.event)) return null
   const allowed: readonly string[] = EVENT_FIELDS[event.event as AnalyticsEvent]
   for (const key of Object.keys(event.properties ?? {})) {
-    if (!key.startsWith('$') && !allowed.includes(key)) delete event.properties[key]
+    if (!key.startsWith('$') && !DELIVERY_FIELDS.has(key) && !allowed.includes(key)) delete event.properties[key]
   }
   return event
 }

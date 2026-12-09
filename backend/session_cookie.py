@@ -22,6 +22,7 @@ import re
 
 from fastapi import Request, Response
 
+import analytics
 import config
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -85,6 +86,7 @@ class OriginCheckMiddleware:
         else:
             refused = has_cookie
         if refused:
+            analytics.record("session_refused", reason="other_site" if origin else "no_origin")
             await send(
                 {
                     "type": "http.response.start",

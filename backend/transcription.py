@@ -5,6 +5,7 @@ from functools import lru_cache, partial
 
 import openai
 
+import analytics
 import config
 
 # Takes the recording and a filename (whose extension tells Whisper the
@@ -80,10 +81,13 @@ def transcribe_and_log(
     user_id: str,
     attempt_id: str,
     logger: logging.Logger,
+    *,
+    purpose: str,
 ) -> str:
     """Transcribe the recording and log one line per paid speech-to-text
     call, so spend can be traced to a user. Never logs the audio, the
-    passage or what was heard."""
+    passage or what was heard. The outcome and time also go to the
+    dashboards (#278); `purpose` is verify or enroll."""
     started = time.monotonic()
     outcome = "error"
     error = "-"
@@ -100,6 +104,16 @@ def transcribe_and_log(
         error = exc.details
         raise
     finally:
+        seconds = analytics.since(started)
+        analytics.record(
+            "speech_to_text_call",
+            user_id,
+            outcome=outcome,
+            seconds=seconds,
+            format=filename.rsplit(".", 1)[-1],
+            purpose=purpose,
+            model=config.WHISPER_MODEL,
+        )
         logger.info(
             "transcription user=%s attempt=%s model=%s format=%s bytes=%d outcome=%s seconds=%.2f error=%s",
             user_id,
@@ -108,6 +122,6 @@ def transcribe_and_log(
             filename.rsplit(".", 1)[-1],
             len(recording),
             outcome,
-            time.monotonic() - started,
+            seconds,
             error,
         )

@@ -1,14 +1,16 @@
 import base64
 import json
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
 import httpx
 
+import analytics
 import config
-from identity_check import IdentityUnavailable
+from identity_check import IdentityUnavailable, ModelMismatch
 from transcription import AudioNotUnderstood
 
 
@@ -85,6 +87,61 @@ def embed(url: str, token: str, audio: bytes, filename: str) -> Embedding:
         liveness_model=liveness_model,
         liveness=_optional_number(body, "liveness"),
     )
+
+
+def timed_embed(
+    embed: Embedder,
+    recording: bytes,
+    filename: str,
+    user_id: str,
+    purpose: str,
+    *,
+    expected_size: int | None = None,
+    needs_quality: bool = False,
+) -> Embedding:
+    """Call the model service through `embed`, check its answer can be used,
+    and send the call's outcome and time to the dashboards (#278). `purpose`
+    is verify or enroll. `expected_size` is the stored voice's vector length
+    (None if there's nothing to compare with); `needs_quality` asks for the
+    recording-quality measures enrollment uses. Raises whatever `embed`
+    raises, or ModelMismatch for an answer that can't be used."""
+    started = time.monotonic()
+    outcome = "error"
+    result = None
+    try:
+        result = embed(recording, filename)
+        # Checked before the outcome is set, so a service that answers
+        # with something unusable doesn't count as working.
+        _check_answer(result, expected_size, needs_quality)
+        outcome = "ok"
+        return result
+    except AudioNotUnderstood:
+        outcome = "unreadable"
+        raise
+    except ModelMismatch:
+        outcome = "unusable"
+        raise
+    except IdentityUnavailable:
+        outcome = "unavailable"
+        raise
+    finally:
+        analytics.record(
+            "model_service_call",
+            user_id,
+            outcome=outcome,
+            seconds=analytics.since(started),
+            purpose=purpose,
+            liveness_model=None if result is None else result.liveness_model,
+        )
+
+
+def _check_answer(result: Embedding, expected_size: int | None, needs_quality: bool) -> None:
+    if needs_quality and (result.speech_seconds is None or result.clipped_share is None):
+        raise ModelMismatch("The model service is too old to measure recording quality.")
+    if result.liveness_model is None:
+        raise ModelMismatch("The model service is too old to check liveness.")
+    if expected_size is not None and len(result.vector) != expected_size:
+        raise ModelMismatch("The embedding doesn't match the stored voice's model.")
 
 
 def _result(stream: str) -> dict:

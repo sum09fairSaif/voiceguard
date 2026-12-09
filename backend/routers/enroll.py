@@ -1,9 +1,12 @@
 import logging
+import time
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pymongo.collection import Collection
+from pymongo.errors import PyMongoError
 
+import analytics
 import config
 import switches
 from audio_upload import read_recording
@@ -19,7 +22,7 @@ from db import (
 )
 from email_sender import EmailSender, EmailUnavailable, get_optional_email_sender
 from email_verification import require_verified_email
-from embedding import Embedder, Embedding, get_embedder
+from embedding import Embedder, Embedding, get_embedder, timed_embed
 from enrollment import (
     INCONSISTENT,
     NOT_LIVE,
@@ -37,7 +40,7 @@ from enrollment import (
     use_prompt,
 )
 from enrollment_window import may_enroll
-from identity_check import IdentityUnavailable
+from identity_check import ServiceMisconfigured
 from login_lockout import clear_failures
 from rate_limit import count_client_request, count_request
 from recovery import clear_grant, in_recovery_session, replaced_email
@@ -130,28 +133,39 @@ def add_enrollment_sample(
         rate_limits, "enroll", user_id, config.ENROLL_RATE_LIMIT, config.RATE_LIMIT_WINDOW_SECONDS, account=user_id
     )
 
+    # For the dashboards (#278): from upload to decision, as for a voice check.
+    started = time.monotonic()
     recording, extension = read_recording(audio)
+    size = len(recording)
     # Checked before the model-service call, so a misconfigured server
     # fails straight away instead of after the user has recorded.
     if embed is None:
-        raise IdentityUnavailable("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
+        raise ServiceMisconfigured("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
     if not config.VOICEPRINT_KEY:
-        raise IdentityUnavailable("VOICEPRINT_KEY is not set.")
+        raise ServiceMisconfigured("VOICEPRINT_KEY is not set.")
 
     earlier = accepted_samples(enrollments, user_id)
     try:
-        sample = embed(recording, f"sample.{extension}")
+        # The answer is checked there (quality measures, a liveness model,
+        # the earlier samples' size), so an unusable one counts as such.
+        sample = timed_embed(
+            embed,
+            recording,
+            f"sample.{extension}",
+            user_id,
+            "enroll",
+            expected_size=len(earlier[0]) if earlier else None,
+            needs_quality=True,
+        )
     except AudioNotUnderstood:
         _log(user_id, "unreadable", None, None, None)
-        track("enroll_sample_refused", user_id, reason="unreadable")
+        track(
+            "enroll_sample_refused",
+            user_id,
+            reason="unreadable",
+            details=_sample_details(started, extension, size, None, len(earlier)),
+        )
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=UNREADABLE_MESSAGE)
-
-    if sample.speech_seconds is None or sample.clipped_share is None:
-        raise IdentityUnavailable("The model service is too old to measure recording quality.")
-    if sample.liveness_model is None:
-        raise IdentityUnavailable("The model service is too old to check liveness.")
-    if earlier and len(earlier[0]) != len(sample.vector):
-        raise IdentityUnavailable("The embedding doesn't match the earlier samples' model.")
 
     problem, similarity = sample_problem(sample, earlier)
     content = None
@@ -164,30 +178,60 @@ def add_enrollment_sample(
         reserve_transcription(rate_limits)
         try:
             transcript = transcribe_and_log(
-                transcribe, recording, f"sample.{extension}", user_id, "enroll", logger
+                transcribe, recording, f"sample.{extension}", user_id, "enroll", logger, purpose="enroll"
             )
         except AudioNotUnderstood:
             _log(user_id, "unreadable", sample, similarity, None)
-            track("enroll_sample_refused", user_id, reason="unreadable")
+            track(
+                "enroll_sample_refused",
+                user_id,
+                reason="unreadable",
+                details=_sample_details(started, extension, size, sample, len(earlier)),
+            )
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=UNREADABLE_MESSAGE)
         content = use_prompt(prompts, user_id, transcript)
         if not content.passed:
             problem = WRONG_WORDS
+        if content.total == 0:
+            # No current sentence: it expired or was already used.
+            analytics.record("passage_refused", user_id, reason="expired_or_used", purpose="enroll")
     # The recording isn't needed past this point and is never stored.
     del recording
 
     _log(user_id, problem or "accepted", sample, similarity, content)
     if problem is not None:
-        track("enroll_sample_refused", user_id, reason=problem)
+        track(
+            "enroll_sample_refused",
+            user_id,
+            reason=problem,
+            details=_sample_details(started, extension, size, sample, len(earlier)),
+        )
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=RETRY_MESSAGES[problem])
     # The grant was checked before the model and speech-to-text calls, which
     # take a while: check it again, so a grant that ran out or was replaced
     # in the meantime can't add to (or finish) the new recording.
     if replacing and not _recovering(users, claims, user_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RECOVERY_ENDED)
-    track("enroll_sample_accepted", user_id)
+    # Saved first, so "accepted" only reports a stored sample, with the count
+    # the database gave back. A sample that passed every check but couldn't
+    # be saved still gets its security record (AU-2), as refused.
+    try:
+        accepted = add_sample(enrollments, user_id, sample.vector)
+    except PyMongoError:
+        track(
+            "enroll_sample_refused",
+            user_id,
+            reason="not_saved",
+            details=_sample_details(started, extension, size, sample, len(earlier)),
+        )
+        raise
+    track(
+        "enroll_sample_accepted",
+        user_id,
+        details=_sample_details(started, extension, size, sample, accepted),
+    )
 
-    if add_sample(enrollments, user_id, sample.vector) >= config.ENROLL_SAMPLES_REQUIRED:
+    if accepted >= config.ENROLL_SAMPLES_REQUIRED:
         samples = take_samples(enrollments, user_id)
         # None if a request arriving at the same moment already finished.
         if samples is not None:
@@ -320,3 +364,13 @@ def _log(
         "-" if content is None else f"{content.matched}/{content.total}",
         "-" if content is None else content.extra,
     )
+
+
+def _sample_details(started: float, extension: str, size: int, sample: Embedding | None, accepted: int) -> dict:
+    """What the dashboards get about one enrollment sample (#278), PostHog
+    only: how it sounded and how far along setup is. Never the similarity."""
+    return {
+        **analytics.recording_details(started, extension, size, sample),
+        "samples_accepted": accepted,
+        "samples_required": config.ENROLL_SAMPLES_REQUIRED,
+    }

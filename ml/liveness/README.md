@@ -1,8 +1,11 @@
-# Liveness datasets
+# Liveness model
 
-Tools for gathering the audio used to test (and later fine-tune) the
-liveness check, story #17. Nothing here is deployed: the live check only
-needs AASIST's weights. This is for measuring how well it works.
+Tools for gathering audio, training and scoring the liveness check, story
+#17. Nothing here is deployed itself: the live check, in the
+[model service](../../model-service/README.md), only needs the trained
+weights (`liveness-xlsr-tune.pth`, see [Fine-tuned XLS-R
+model](#fine-tuned-xls-r-model)). This is for making the model and measuring
+how well it works.
 
 ## The datasets
 
@@ -325,7 +328,7 @@ It beats both checkpoints clearly on every dataset but ASVspoof 2019 LA, where
 27.4 against 29.4 is within the ±3 points these samples allow. In-the-Wild
 (22.4) is the cleanest number: it never trained on it, and it shares no
 speakers with training, unlike the VCTK-based sets (see the caution above).
-About one fake in four still passes, so it isn't good enough to rely on yet.
+About one fake in four still passes, so it wasn't good enough to rely on.
 Test scores are worse than dev ones (ASVspoof 2019 LA: 27% against 14%)
 because LA's test set uses attack types not in training. Common Voice has no
 fakes, so its 1.6% may partly be the model learning that dataset's sound as
@@ -449,21 +452,21 @@ threshold (`LIVENESS_THRESHOLDS` in `backend/config.py`); xlsr-tune's is
 
 xlsr-tune's scores sit close together: most live reads score 1.1 to 1.5,
 replays at most 1.2, and at 1.4 it would reject 19 of the 20 `dev` live
-reads. So the threshold has little room either side: check it against
-real sign-ins once it's live (the backend logs every score). This is also
+reads. So the threshold has little room either side. Tested on the deployed
+app (2026-12-08, one team member's account, scores from the backend log):
+every live read passed (6 of 6; the two logged scored 1.359 and 1.412). Of
+three replays with logged scores, two scored under the threshold (0.393 and 1.169) and one, a
+clean recording made to stress-test it, scored 1.270 and passed; the voice
+match (0.485) rejected it. Two more replays were rejected by the words
+check. This is also
 a small sample: one clip is 5% of a speaker pair's live reads and 17% of
 its replays. With xlsr, live reads in noisy rooms scored lower (median
 1.60 against 2.14), so expect more real people rejected in noisy places.
 No voice clones were recorded, so they're untested against our own voices.
 
-## Next steps
+## Not checked
 
-- Check xlsr-tune's threshold against the scores real sign-ins get (the
-  `liveness` lines in the backend log).
-- Record voice clones of teammates who agree, and check the threshold
-  against them.
-- More team recordings, especially in noisy rooms, to choose the threshold
-  more precisely.
+- Voice clones of our own voices.
 
 ## Tests
 

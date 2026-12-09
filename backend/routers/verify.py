@@ -1,4 +1,5 @@
 import logging
+import time
 from datetime import UTC, datetime
 
 from bson import ObjectId
@@ -6,11 +7,12 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
+import analytics
 import config
 import switches
 from audio_upload import read_recording
 from audit import track
-from challenges import use_challenge
+from challenges import refusal_reason, use_challenge
 from content_check import check_content
 from db import (
     get_challenges_collection,
@@ -21,8 +23,8 @@ from db import (
 )
 from decision import decide
 from email_verification import require_verified_email
-from embedding import Embedder, get_embedder
-from identity_check import IdentityResult, IdentityUnavailable, check_identity
+from embedding import Embedder, Embedding, get_embedder, timed_embed
+from identity_check import IdentityResult, ServiceMisconfigured, check_identity
 from liveness_check import LivenessResult, check_liveness
 from rate_limit import count_client_request, count_request
 from schemas import ContentScore, VerifyResponse
@@ -77,6 +79,8 @@ def verify(
     embed: Embedder | None = Depends(get_embedder),
     revoked=Depends(revoked_sessions),
 ) -> VerifyResponse:
+    # For the dashboards: the server's time from upload to decision (#278).
+    started = time.monotonic()
     # Checked before the passage is used up, so a refused request doesn't
     # cost the user their passage.
     ensure_not_locked(voice_failures, user_id)
@@ -92,7 +96,7 @@ def verify(
     # up, so a misconfigured server doesn't cost the user their passage.
     voiceprint, version = load_voiceprint_and_version(voiceprints, user_id)
     if voiceprint is not None and embed is None:
-        raise IdentityUnavailable("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
+        raise ServiceMisconfigured("EMBEDDING_SERVICE_URL or EMBEDDING_SERVICE_TOKEN is not set.")
 
     # Before the passage is used up, so a spent budget doesn't cost the
     # user their passage. Given back below if no paid call follows.
@@ -107,25 +111,32 @@ def verify(
         raise
     if passage is None:
         release_transcription(rate_limits)
+        # Why takes a database read, so only when it will be sent.
+        if analytics.enabled():
+            analytics.record(
+                "passage_refused", user_id, reason=refusal_reason(challenges, attempt_id, user_id), purpose="verify"
+            )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This passage has expired or was already used. Please get a new one.",
         )
 
-    transcript = transcribe_and_log(transcribe, recording, f"attempt.{extension}", user_id, attempt_id, logger)
+    transcript = transcribe_and_log(
+        transcribe, recording, f"attempt.{extension}", user_id, attempt_id, logger, purpose="verify"
+    )
     content = check_content(passage, transcript)
     identity = liveness = None
+    embedding: Embedding | None = None
     if voiceprint is not None:
         # One model-service call gives both the voice embedding and the
         # liveness score.
-        embedding = embed(recording, f"attempt.{extension}")
-        if embedding.liveness_model is None:
-            raise IdentityUnavailable("The model service is too old to check liveness.")
-        try:
-            identity = check_identity(voiceprint, embedding.vector)
-        except ValueError as exc:
-            # Sizes differ: the service is running a different model.
-            raise IdentityUnavailable("The embedding doesn't match the voiceprint's model.") from exc
+        # The answer is checked there (a liveness model, the voiceprint's
+        # size, so the comparison below can't fail on it), and an unusable
+        # one is counted as such on the dashboards.
+        embedding = timed_embed(
+            embed, recording, f"attempt.{extension}", user_id, "verify", expected_size=len(voiceprint)
+        )
+        identity = check_identity(voiceprint, embedding.vector)
         liveness = check_liveness(embedding.liveness, embedding.liveness_model)
         # The scores stay on the server (see VerifyResponse); log them so
         # the thresholds can be tuned from real attempts.
@@ -145,13 +156,14 @@ def verify(
     # happened meanwhile, the outcome counts for nothing (#236): it may have
     # used the old voiceprint, and a rejection mustn't pause the checks a
     # replacement just cleared.
-    _ensure_still_counts(revoked(), claims, voiceprints, user_id, version)
+    path = analytics.route_of(request)
+    _ensure_still_counts(revoked(), claims, voiceprints, user_id, version, path)
     attempts_left = record_outcome(voice_failures, user_id, result.decision)
     # And again now that it's counted, for a replacement that cleared the
     # failed checks in between: then this rejection is taken back. Also
     # before any token is made.
     try:
-        _ensure_still_counts(revoked(), claims, voiceprints, user_id, version)
+        _ensure_still_counts(revoked(), claims, voiceprints, user_id, version, path)
     except HTTPException:
         if result.decision == "rejected":
             forget_rejection(voice_failures, user_id)
@@ -169,8 +181,22 @@ def verify(
             content.matched,
             content.total,
         )
-    # Which check decided it, as a word: never a score.
-    track(f"voice_check_{result.decision}", user_id, reason=result.check)
+    # Which check decided it, as a word: never a score. The dashboards also
+    # get which checks passed (pass/fail only) and how the recording sounded
+    # (#278), in PostHog only.
+    track(
+        f"voice_check_{result.decision}",
+        user_id,
+        reason=result.check,
+        details={
+            **analytics.recording_details(started, extension, len(recording), embedding),
+            "words_passed": content.passed,
+            "voice_passed": None if identity is None else identity.passed,
+            "liveness_passed": None if liveness is None else liveness.passed,
+            "attempts_left": attempts_left,
+            "paused": result.decision == "rejected" and attempts_left == 0,
+        },
+    )
     if result.decision == "rejected" and attempts_left == 0:
         track("voice_checks_paused", user_id)
     access_token = None
@@ -233,14 +259,15 @@ def _record_sign_in(users: Collection, user_id: str) -> None:
 
 
 def _ensure_still_counts(
-    revoked: Collection, claims: dict, voiceprints: Collection, user_id: str, version: str | None
+    revoked: Collection, claims: dict, voiceprints: Collection, user_id: str, version: str | None, path: str
 ) -> None:
     """A 401 if this check's outcome can't count any more: its session has
     ended, or the voiceprint it was compared with has been replaced. The
     second holds even if the replacement's sessions failed to end (#236)."""
-    ensure_session_not_ended(revoked, claims)
+    ensure_session_not_ended(revoked, claims, path=path)
     if voiceprint_version(voiceprints, user_id) != version:
         logger.info("voice_check_outdated user=%s", user_id)
+        analytics.record("session_refused", reason="outdated", path=path)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This sign-in has ended. Please sign in again.",

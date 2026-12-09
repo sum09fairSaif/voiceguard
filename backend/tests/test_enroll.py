@@ -6,6 +6,7 @@ import pytest
 from bson import ObjectId
 
 import config
+import posthog_queue
 from audio_upload import MAX_AUDIO_BYTES
 from embedding import Embedding, get_embedder
 from identity_check import IdentityUnavailable
@@ -35,8 +36,9 @@ def signed_in(user_id=USER_ID):
 @pytest.fixture(autouse=True)
 def account(users):
     # Enrollment checks when the account was made, so it has to exist.
-    users.insert_one({"_id": ObjectId(USER_ID), "full_name": "Sam Doe", "email": "sam@example.com",
-                      "created_at": datetime.now(UTC)})
+    users.insert_one(
+        {"_id": ObjectId(USER_ID), "full_name": "Sam Doe", "email": "sam@example.com", "created_at": datetime.now(UTC)}
+    )
 
 
 class FakeEmbedder:
@@ -192,9 +194,7 @@ def test_starting_over_throws_away_the_samples(client, embedder, enrollments):
 
 def test_unfinished_samples_expire(client, embedder, enrollments):
     send(client)
-    enrollments.update_one(
-        {"_id": USER_ID}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}}
-    )
+    enrollments.update_one({"_id": USER_ID}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}})
 
     assert client.get(STATUS_URL, headers=signed_in()).json()["status"] == "not_started"
     # A new sample starts afresh instead of joining the expired ones.
@@ -493,9 +493,7 @@ def at_angle(degrees):
     return [math.cos(radians), math.sin(radians), 0.0]
 
 
-def test_a_sample_close_to_the_average_but_far_from_one_take_is_rejected(
-    client, embedder, enrollments, monkeypatch
-):
+def test_a_sample_close_to_the_average_but_far_from_one_take_is_rejected(client, embedder, enrollments, monkeypatch):
     monkeypatch.setattr(config, "ENROLL_SAMPLES_REQUIRED", 4)
     # Takes at 0, 50 and 25 degrees average out at 25. A fourth at 60 is
     # 35 degrees from that average (similarity 0.82) but 60 from the first
@@ -647,7 +645,7 @@ def test_model_service_outage_logs_which_part_failed_and_why(client, embedder, c
 
     assert "ConnectError" not in response.text
     [line] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == "voiceguard"]
-    assert "path=/api/enroll/samples part=voice-model" in line
+    assert "path=/api/enroll/samples part=model_service" in line
     assert "ConnectError status=-" in line
 
 
@@ -883,6 +881,7 @@ def test_a_spent_budget_refuses_before_the_paid_call_and_keeps_the_sentence(
     again = client.post(SAMPLES_URL, headers=signed_in(), files={"audio": ("s.webm", RECORDING, "audio/webm")})
     assert again.status_code == 200
     assert stored(enrollments) == 2
+
 
 # --- Security events (#167) ----------------------------------------------------
 
@@ -1195,7 +1194,9 @@ class CodeOutbox:
     def last_code(self):
         import re
 
-        return re.search(r"\b(\d{6})\b", next(m for m in reversed(self.sent) if m["purpose"] == "voice_recovery")["text"]).group(1)
+        return re.search(
+            r"\b(\d{6})\b", next(m for m in reversed(self.sent) if m["purpose"] == "voice_recovery")["text"]
+        ).group(1)
 
 
 @pytest.fixture
@@ -1301,3 +1302,81 @@ def test_starting_again_after_abandoning_begins_from_nothing(client, embedder, f
     body = client.get(STATUS_URL, headers=voice_verified()).json()
     assert body["status"] == "not_started"
     assert body["replacing"] is True
+
+
+def _posthog(monkeypatch):
+
+    queued = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: queued.append(args))
+    return queued
+
+
+def test_an_expired_sentence_is_recorded_as_refused(client, embedder, transcriber, enroll_prompts, monkeypatch):
+    queued = _posthog(monkeypatch)
+    client.get(STATUS_URL, headers=signed_in())
+    transcriber.heard = newest_prompt(enroll_prompts)
+    enroll_prompts.update_many({}, {"$set": {"expires_at": datetime.now(UTC) - timedelta(seconds=1)}})
+
+    client.post(SAMPLES_URL, headers=signed_in(), files={"audio": ("s.webm", RECORDING, "audio/webm")})
+
+    refused = [fields for event, _user, _reason, fields in queued if event == "passage_refused"]
+    assert refused == [{"reason": "expired_or_used", "purpose": "enroll"}]
+
+
+def test_wrong_words_for_a_current_sentence_arent_a_refused_passage(
+    client, embedder, transcriber, enroll_prompts, monkeypatch
+):
+    queued = _posthog(monkeypatch)
+    client.get(STATUS_URL, headers=signed_in())
+    transcriber.heard = "something else entirely"
+
+    client.post(SAMPLES_URL, headers=signed_in(), files={"audio": ("s.webm", RECORDING, "audio/webm")})
+
+    assert [event for event, *_ in queued if event == "passage_refused"] == []
+
+
+def test_a_sample_tells_the_dashboards_how_it_sounded_and_how_far_along_setup_is(
+    client, embedder, transcriber, enroll_prompts, monkeypatch
+):
+    queued = _posthog(monkeypatch)
+
+    read_with(client, enroll_prompts, transcriber, lambda words: words)  # accepted
+    read_with(client, enroll_prompts, transcriber, lambda words: ["nothing", "like", "it"])  # wrong words
+
+    details = {event: fields for event, _user, _reason, fields in queued if event.startswith("enroll_sample")}
+    accepted, refused = details["enroll_sample_accepted"], details["enroll_sample_refused"]
+    assert accepted.pop("seconds") >= 0 and refused.pop("seconds") >= 0
+    assert accepted == {
+        "format": "webm",
+        "bytes": len(RECORDING),
+        "speech_seconds": accepted["speech_seconds"],
+        "clipped_share": accepted["clipped_share"],
+        "liveness_model": accepted["liveness_model"],
+        "samples_accepted": 1,
+        "samples_required": config.ENROLL_SAMPLES_REQUIRED,
+    }
+    assert refused["samples_accepted"] == 1
+    # Never the similarity to the earlier samples, or any other score.
+    assert not {"similarity", "score", "liveness"} & (set(accepted) | set(refused))
+
+
+def test_a_sample_that_isnt_saved_isnt_reported_as_accepted(client, embedder, transcriber, enroll_prompts, monkeypatch):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    import routers.enroll
+
+    queued = _posthog(monkeypatch)
+
+    def unsaved(*args, **kwargs):
+        raise ServerSelectionTimeoutError("down")
+
+    monkeypatch.setattr(routers.enroll, "add_sample", unsaved)
+
+    response = read_with(client, enroll_prompts, transcriber, lambda words: words)
+
+    assert response.status_code == 503
+    assert [event for event, *_ in queued if event == "enroll_sample_accepted"] == []
+    # It passed every check, so it still has a security record (AU-2).
+    [(_, _, reason, details)] = [e for e in queued if e[0] == "enroll_sample_refused"]
+    assert reason == "not_saved" and details["samples_accepted"] == 0
