@@ -210,7 +210,7 @@ def _email_code(codes: Collection, send: EmailSender, user_id: str, email: str) 
     """Email the account a new code; any earlier one stops working."""
     subject, text = code_email(issue_code(codes, user_id))
     try:
-        send(email, subject, text, "email_verification")
+        send(email, subject, text, "email_verification", user_id=user_id)
         logger.info("email_code_sent user=%s", user_id)
     except EmailUnavailable as exc:
         logger.warning("email_code_not_sent user=%s reason=%s", user_id, type(exc).__name__)

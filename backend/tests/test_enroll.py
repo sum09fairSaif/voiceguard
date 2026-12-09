@@ -925,7 +925,7 @@ class Outbox:
         self.sent = []
         self.fail = False
 
-    def __call__(self, to, subject, text, purpose):
+    def __call__(self, to, subject, text, purpose, *, user_id=None):
         if self.fail:
             from email_sender import EmailUnavailable
 
@@ -1189,7 +1189,7 @@ class CodeOutbox:
     def __init__(self):
         self.sent = []
 
-    def __call__(self, to, subject, text, purpose):
+    def __call__(self, to, subject, text, purpose, *, user_id=None):
         self.sent.append({"to": to, "subject": subject, "text": text, "purpose": purpose})
 
     def last_code(self):

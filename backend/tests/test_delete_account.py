@@ -26,7 +26,7 @@ class Outbox:
         self.sent = []
         self.fail = False
 
-    def __call__(self, to, subject, text, purpose):
+    def __call__(self, to, subject, text, purpose, *, user_id=None):
         if self.fail:
             raise EmailUnavailable("The email provider refused the email: status=500 error=-.")
         self.sent.append({"to": to, "subject": subject, "text": text, "purpose": purpose})

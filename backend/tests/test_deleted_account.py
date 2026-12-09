@@ -60,7 +60,7 @@ def test_the_same_token_works_while_the_account_exists_and_stops_once_deleted(cl
 
 def test_a_replaced_unconfirmed_account_cant_start_a_voice_check(client, users, monkeypatch):
     monkeypatch.setattr(config, "EMAIL_VERIFICATION_REQUIRED", True)
-    app.dependency_overrides[get_optional_email_sender] = lambda: lambda *args: None
+    app.dependency_overrides[get_optional_email_sender] = lambda: lambda *args, **kwargs: None
     # Signup gives no token while confirmation is on (#111), so this one
     # stands for a token made before the setting was switched on.
     assert client.post("/api/auth/signup", json=SIGNUP).status_code == 202

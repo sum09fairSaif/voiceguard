@@ -202,6 +202,30 @@ def test_a_health_warning_dropped_from_a_full_queue_doesnt_silence_the_next(monk
     assert len(tries) == 2
 
 
+def test_an_event_dropped_from_a_full_queue_doesnt_use_up_the_minutes_allowance(monkeypatch):
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setattr(audit, "_burst", {})
+    monkeypatch.setattr(audit.time, "monotonic", lambda: 1000.0)
+    queued = []
+    room = {"queue_has_room": False}
+
+    def enqueue(*args):
+        if room["queue_has_room"]:
+            queued.append(args)
+        return room["queue_has_room"]
+
+    monkeypatch.setattr(audit, "_enqueue", enqueue)
+
+    # A full queue drops these: none of them counts towards the limit.
+    for _ in range(audit.BURST_LIMIT):
+        measure("session_refused", reason="invalid", path="/api/me")
+    room["queue_has_room"] = True
+    for _ in range(audit.BURST_LIMIT + 5):
+        measure("session_refused", reason="invalid", path="/api/me")
+
+    assert len(queued) == audit.BURST_LIMIT
+
+
 def test_a_health_warnings_error_name_doesnt_make_it_a_new_kind(sent):
     measure("switch_unreadable", switch="signups", error="ServerSelectionTimeoutError")
     measure("switch_unreadable", switch="signups", error="AutoReconnect")
@@ -510,6 +534,27 @@ def test_a_notice_skipped_because_email_isnt_set_up_is_recorded(sent):
     email_sender.not_sent("voice_replaced", "not_configured")
 
     assert named(sent, "email_not_sent") == [{"purpose": "voice_replaced", "reason": "not_configured"}]
+
+
+def test_an_email_for_an_account_is_recorded_under_its_stand_in(sent, resend):
+    send_email(
+        "re_key", "VoiceGuard <noreply@example.com>", "sam@example.com", "Subject", "Body", "voice_recovery",
+        user_id=USER_ID,
+    )
+
+    assert [(user, props) for name, user, props in sent if name == "email_sent"] == [
+        (hashed(USER_ID), {"purpose": "voice_recovery"})
+    ]
+
+
+def test_an_email_that_didnt_go_is_recorded_under_the_accounts_stand_in(sent, resend):
+    resend["error"] = httpx.ConnectError("unreachable")
+
+    with pytest.raises(EmailUnavailable):
+        send_email("re_key", "s", "sam@example.com", "Subject", "Body", "account_deleted", user_id=USER_ID)
+    email_sender.not_sent("voice_replaced", "not_configured", USER_ID)
+
+    assert [user for name, user, _ in sent if name == "email_not_sent"] == [hashed(USER_ID), hashed(USER_ID)]
 
 
 # --- Health warnings -------------------------------------------------------------

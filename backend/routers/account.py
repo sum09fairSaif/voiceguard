@@ -175,7 +175,7 @@ def delete_my_account(
         logger.exception("account_deleted_revoke_failed user=%s", user_id)
     if send is None:
         logger.warning("account_deleted_notice_not_sent user=%s reason=not_configured", user_id)
-        not_sent("account_deleted", "not_configured")
+        not_sent("account_deleted", "not_configured", user_id)
     else:
         background.add_task(_send_deleted_notice, send, email, user_id)
     clear_session_cookie(response)
@@ -185,6 +185,6 @@ def delete_my_account(
 def _send_deleted_notice(send: EmailSender, email: str, user_id: str) -> None:
     subject, text = deleted_email()
     try:
-        send(email, subject, text, "account_deleted")
+        send(email, subject, text, "account_deleted", user_id=user_id)
     except EmailUnavailable as exc:
         logger.warning("account_deleted_notice_not_sent user=%s reason=%s", user_id, type(exc).__name__)

@@ -15,8 +15,8 @@ of email it was and Resend's id for it, enough to look it up in Resend.
 
 import logging
 import re
-from collections.abc import Callable
 from functools import partial
+from typing import Protocol
 
 import httpx
 
@@ -33,12 +33,19 @@ class EmailUnavailable(Exception):
     """Email isn't set up, or the provider refused or couldn't be reached."""
 
 
-# Takes the recipient, subject, plain-text body, and what the email is for
-# (a short word for the log, e.g. "account_recovery"), and sends it.
-EmailSender = Callable[[str, str, str, str], None]
+class EmailSender(Protocol):
+    """Takes the recipient, subject, plain-text body, and what the email is
+    for (a short word for the log, e.g. "account_recovery"), and sends it.
+    `user_id`, when the caller knows the account, links the email's
+    dashboard event to that account's stand-in (audit.hashed), like its
+    other events; never the address."""
+
+    def __call__(self, to: str, subject: str, text: str, purpose: str, *, user_id: str | None = None) -> None: ...
 
 
-def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purpose: str) -> None:
+def send_email(
+    api_key: str, sender: str, to: str, subject: str, text: str, purpose: str, *, user_id: str | None = None
+) -> None:
     """Send one plain-text email. Raises EmailUnavailable if it wasn't accepted."""
     try:
         with httpx.Client(timeout=TIMEOUT_SECONDS) as client:
@@ -49,22 +56,23 @@ def send_email(api_key: str, sender: str, to: str, subject: str, text: str, purp
             )
     except httpx.HTTPError as exc:
         # The type only: the error's text could carry the request.
-        not_sent(purpose, "unreachable")
+        not_sent(purpose, "unreachable", user_id)
         raise EmailUnavailable(f"The email provider can't be reached: {type(exc).__name__}.") from exc
     if response.status_code >= 400:
-        not_sent(purpose, f"refused_{response.status_code}")
+        not_sent(purpose, f"refused_{response.status_code}", user_id)
         raise EmailUnavailable(
             f"The email provider refused the email: status={response.status_code} error={_field(response, 'name')}."
         )
     logger.info("email_sent purpose=%s id=%s", purpose, _field(response, "id"))
-    measure("email_sent", purpose=purpose)
+    measure("email_sent", user_id, purpose=purpose)
 
 
-def not_sent(purpose: str, reason: str) -> None:
+def not_sent(purpose: str, reason: str, user_id: str | None = None) -> None:
     """Record an email that didn't go, for the dashboard (#278): what it was
-    for, and why (unreachable, refused_<status>, or not_configured when
-    email isn't set up). Never the address or the message."""
-    measure("email_not_sent", purpose=purpose, reason=reason)
+    for, and why (unreachable, refused_<status>, not_configured when email
+    isn't set up, or no_account), under the account's stand-in when known.
+    Never the address or the message."""
+    measure("email_not_sent", user_id, purpose=purpose, reason=reason)
 
 
 def _field(response: httpx.Response, key: str) -> str:

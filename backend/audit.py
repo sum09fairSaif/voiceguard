@@ -398,9 +398,12 @@ def measure(event: str, user_id: str | None = None, /, **fields) -> None:
             return
         queued = _enqueue(event, hashed(user_id), properties)
         # Only once it's really queued: a warning dropped from a full queue
-        # mustn't keep the next one quiet for 10 minutes.
+        # mustn't keep the next one quiet for 10 minutes, and a dropped event
+        # mustn't use up one of the minute's allowance.
         if queued and event in HEALTH_WARNINGS:
             _mark_warned(warning)
+        if not queued and event in BURSTY:
+            _give_back_burst(event)
     except Exception as exc:  # noqa: BLE001  recording must never fail the request
         _count_not_delivered()
         logger.warning("audit_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)
@@ -452,6 +455,16 @@ def _within_burst(event: str) -> bool:
             return False
         _burst[event] = (minute, count + 1)
         return True
+
+
+def _give_back_burst(event: str) -> None:
+    """Return the slot _within_burst() took for an event that wasn't queued
+    after all. Only within the same minute: a new minute starts afresh."""
+    minute = int(time.monotonic() // 60)
+    with _last_warned_lock:
+        seen_minute, count = _burst.get(event, (minute, 0))
+        if seen_minute == minute and count > 0:
+            _burst[event] = (minute, count - 1)
 
 
 def _warned_lately(key: tuple) -> bool:

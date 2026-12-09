@@ -225,11 +225,11 @@ def _finish_replacing(users: Collection, voice_failures: Collection, send: Email
         # Email not set up, or the account is gone (deleted meanwhile).
         reason = "not_configured" if send is None else "no_account"
         logger.warning("voiceprint_replaced_notice_not_sent user=%s reason=%s", user_id, reason)
-        not_sent("voice_replaced", reason)
+        not_sent("voice_replaced", reason, user_id)
         return
     subject, text = replaced_email()
     try:
-        send(user["email"], subject, text, "voice_replaced")
+        send(user["email"], subject, text, "voice_replaced", user_id=user_id)
     except EmailUnavailable as exc:
         # The replacement stands; the notice is best effort.
         logger.warning("voiceprint_replaced_notice_not_sent user=%s reason=%s", user_id, type(exc).__name__)

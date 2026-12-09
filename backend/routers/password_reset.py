@@ -83,7 +83,7 @@ def _send_reset_email(send: EmailSender, email: str, subject: str, text: str, us
     # After the answer has gone: a failure can only be logged. The user
     # sees no email and asks again.
     try:
-        send(email, subject, text, "password_reset")
+        send(email, subject, text, "password_reset", user_id=user_id)
         logger.info("password_reset_sent user=%s", user_id)
     except EmailUnavailable as exc:
         logger.warning("password_reset_not_sent user=%s reason=%s", user_id, exc)

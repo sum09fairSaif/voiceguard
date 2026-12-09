@@ -105,7 +105,7 @@ def send_recovery_code(
     subject, text = code_email(issue_code(codes, user_id, bound=_binding(claims, why)), chosen=why == "settings")
     # Sent now, not in the background: the person is signed in, so there's
     # nothing to hide, and a failure (503) should reach them.
-    send(user["email"], subject, text, "voice_recovery")
+    send(user["email"], subject, text, "voice_recovery", user_id=user_id)
     logger.info("recovery_code_sent user=%s why=%s", user_id, why)
     track("recovery_code_sent", user_id, reason=why)
     return RecoveryCodeSent(detail=CODE_SENT)
