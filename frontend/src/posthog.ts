@@ -56,8 +56,9 @@ export function stripUrlFragments(event: CaptureResult | null): CaptureResult | 
 
 // What posthog-js itself puts in every event's properties without a "$":
 // the project token and the (stand-in) id of the person. Without them
-// PostHog discards the event (#278).
-const DELIVERY_FIELDS = new Set(['token', 'distinct_id'])
+// PostHog discards the event (#278). Kept on every event, so no app event
+// may have a field of either name (a test checks): it would get through too.
+export const DELIVERY_FIELDS: ReadonlySet<string> = new Set(['token', 'distinct_id'])
 
 // The last check before anything leaves the browser: an event that isn't on
 // the list is dropped, and our own events lose any field that isn't theirs.

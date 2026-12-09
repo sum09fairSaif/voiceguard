@@ -24,14 +24,17 @@ logger = logging.getLogger("voiceguard.analytics")
 # posthog_queue.FIELD_KINDS).
 FIELDS: dict[str, frozenset[str]] = {
     # One call to the speech-to-text service (OpenAI Whisper), with the model
-    # used. outcome: ok, unreadable or unavailable; purpose: verify or enroll.
+    # used. outcome: ok, unreadable, unavailable or error; purpose: verify or
+    # enroll.
     "speech_to_text_call": frozenset({"outcome", "seconds", "format", "purpose", "model"}),
     # One call to the voice model service (Hugging Face Space), with the
     # liveness model that answered. outcome: ok, unreadable (the recording),
-    # unavailable or error; purpose: verify or enroll.
+    # unavailable, unusable (it answered, from a build we can't use) or
+    # error; purpose: verify or enroll.
     "model_service_call": frozenset({"outcome", "seconds", "purpose", "liveness_model"}),
     # A request answered 503, and which part: database, speech_to_text,
-    # model_service, email, budget, config, or paused_<switch> for a pause
+    # model_service, model_mismatch (the model service is on a build we
+    # can't use), email, budget, config, or paused_<switch> for a pause
     # switch (how many people a pause turned away). path: the route as
     # written in the code, never the address the client sent.
     "service_unavailable": frozenset({"part", "path"}),
@@ -51,7 +54,8 @@ FIELDS: dict[str, frozenset[str]] = {
     "api_started": frozenset({"version"}),
     # A passage or enrollment sentence that couldn't be used. reason (a
     # voice check): used (a replay looks like this), replaced (a newer one
-    # was asked for), expired, not_found or unknown; reason (enrollment):
+    # was asked for), used_or_replaced (one of the two, from before they
+    # were told apart), expired, not_found or unknown; reason (enrollment):
     # expired_or_used. purpose: verify or enroll.
     "passage_refused": frozenset({"reason", "purpose"}),
     # A sign-in session refused: reason expired, invalid, signed_out (ended by
@@ -124,13 +128,19 @@ def recording_details(started: float, extension: str, size: int, embedding) -> d
     }
 
 
+def enabled() -> bool:
+    """Whether events are sent at all, for a caller that would otherwise do
+    extra work (a database read, say) only to describe one."""
+    return bool(config.POSTHOG_API_KEY)
+
+
 def record(event: str, user_id: str | None = None, **fields) -> None:
     """Send one operational event to PostHog in the background. Never raises
     and never waits."""
     if event not in FIELDS:
         logger.error("analytics_not_recorded where=unknown_event event=%s", event)
         return
-    if not config.POSTHOG_API_KEY:
+    if not enabled():
         return
     try:
         properties = posthog_queue.clean_fields(event, fields, FIELDS[event])
@@ -138,15 +148,22 @@ def record(event: str, user_id: str | None = None, **fields) -> None:
         # never its error, so the set of problems stays small and known.
         problem = (properties.get("kind"), properties.get("name"))
         if event == "health_warning":
-            # Check, queue and mark in one step, so requests reporting the
-            # same problem at once send it once. Queueing never waits.
+            # Check and mark in one step, so requests reporting the same
+            # problem at once send it once. Queued outside the lock (queueing
+            # may start the sending thread), and unmarked if the queue was
+            # full: a dropped warning mustn't keep the next one quiet.
             with _lock:
                 if _warned_lately(problem):
                     return
-                # Marked only once really queued: a warning dropped from a
-                # full queue mustn't keep the next one quiet.
-                if posthog_queue.enqueue(event, posthog_queue.hashed(user_id), None, properties):
-                    _last_warned[problem] = time.monotonic()
+                before = _last_warned.get(problem)
+                marked = _last_warned[problem] = time.monotonic()
+            if not posthog_queue.enqueue(event, posthog_queue.hashed(user_id), None, properties):
+                with _lock:
+                    if _last_warned.get(problem) == marked:
+                        if before is None:
+                            del _last_warned[problem]
+                        else:
+                            _last_warned[problem] = before
             return
         # The reason or part has been cleaned to a short word from our own
         # code, so there are only ever a few kinds.

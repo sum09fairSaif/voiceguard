@@ -1235,3 +1235,16 @@ def test_a_used_passage_is_recorded_as_refused(client, transcriber, attempt, pos
     submit(client, attempt["id"])
 
     assert _sent(posthog, "passage_refused") == [{"reason": "used", "purpose": "verify"}]
+
+
+def test_a_refused_passage_isnt_looked_up_when_nothing_is_sent(client, transcriber, attempt, monkeypatch):
+    # Saying why takes a database read: none when PostHog is off.
+    import routers.verify
+
+    looked_up = []
+    monkeypatch.setattr(config, "POSTHOG_API_KEY", "")
+    monkeypatch.setattr(routers.verify, "refusal_reason", lambda *args: looked_up.append(args) or "used")
+    submit(client, attempt["id"])
+
+    assert submit(client, attempt["id"]).status_code == 400
+    assert looked_up == []

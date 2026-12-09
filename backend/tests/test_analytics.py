@@ -617,15 +617,22 @@ def test_a_redirect_from_the_email_provider_is_not_sent(sent, monkeypatch):
     assert _fields(sent, "email_not_sent")[0]["reason"] == "refused_302"
 
 
-def test_a_health_warning_is_checked_queued_and_marked_in_one_step(monkeypatch):
-    # So requests reporting the same problem at once can't all send it.
-    held = []
+def test_a_health_warning_is_marked_before_queueing_and_queued_outside_the_lock(monkeypatch):
+    # Marked first, so a request reporting the same problem meanwhile doesn't
+    # send it again; queued without the lock, so the burst checks never wait.
+    seen = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: held.append(analytics._lock.locked()) or True)
+
+    def enqueue(*args):
+        seen.append((analytics._lock.locked(), ("switch_unreadable", "signups") in analytics._last_warned))
+        analytics.record("health_warning", kind="switch_unreadable", name="signups")  # the same, meanwhile
+        return True
+
+    monkeypatch.setattr(posthog_queue, "enqueue", enqueue)
 
     analytics.record("health_warning", kind="switch_unreadable", name="signups")
 
-    assert held == [True]
+    assert seen == [(False, True)]
 
 
 @pytest.mark.parametrize(

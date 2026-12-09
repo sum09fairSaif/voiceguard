@@ -8,7 +8,7 @@ vi.mock("posthog-js/dist/exception-autocapture.js", () => ({}));
 // api/session), so load it again with the stand-in above.
 vi.resetModules();
 const { default: posthog } = await import("posthog-js");
-const { ANALYTICS_OPTIONS, EVENT_FIELDS, isPostHogConfigured, onlyListedEvents, startAnalytics, track, trackingRefused } =
+const { ANALYTICS_OPTIONS, DELIVERY_FIELDS, EVENT_FIELDS, isPostHogConfigured, onlyListedEvents, startAnalytics, track, trackingRefused } =
   await import("./posthog");
 
 const SET_UP = { VITE_POSTHOG_KEY: "phc_test", VITE_POSTHOG_HOST: "https://us.i.posthog.com" };
@@ -149,6 +149,16 @@ describe("only the listed events and fields leave the browser", () => {
       expect(words(field).filter((word) => BANNED_WORDS.has(word))).toEqual([]);
     },
   );
+
+  // posthog-js's own token and distinct_id are let through on every event,
+  // so an app field of either name would be too: a stray session token
+  // could leave that way.
+  it("never lists an app field with the name of posthog-js's own fields", () => {
+    expect([...DELIVERY_FIELDS].sort()).toEqual(["distinct_id", "token"]);
+    for (const fields of Object.values(EVENT_FIELDS)) {
+      expect(fields.filter((field) => DELIVERY_FIELDS.has(field))).toEqual([]);
+    }
+  });
 
   it("would catch a bad field", () => {
     for (const bad of ["email", "full_name", "user_email", "livenessScore", "passage_text"]) {

@@ -4,6 +4,7 @@ import time
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from pymongo.collection import Collection
+from pymongo.errors import PyMongoError
 
 import analytics
 import config
@@ -211,9 +212,19 @@ def add_enrollment_sample(
     # in the meantime can't add to (or finish) the new recording.
     if replacing and not _recovering(users, claims, user_id):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=RECOVERY_ENDED)
-    # Saved first, so the event only reports a stored sample, with the count
-    # the database gave back.
-    accepted = add_sample(enrollments, user_id, sample.vector)
+    # Saved first, so "accepted" only reports a stored sample, with the count
+    # the database gave back. A sample that passed every check but couldn't
+    # be saved still gets its security record (AU-2), as refused.
+    try:
+        accepted = add_sample(enrollments, user_id, sample.vector)
+    except PyMongoError:
+        track(
+            "enroll_sample_refused",
+            user_id,
+            reason="not_saved",
+            details=_sample_details(started, extension, size, sample, len(earlier)),
+        )
+        raise
     track(
         "enroll_sample_accepted",
         user_id,

@@ -1377,3 +1377,6 @@ def test_a_sample_that_isnt_saved_isnt_reported_as_accepted(client, embedder, tr
 
     assert response.status_code == 503
     assert [event for event, *_ in queued if event == "enroll_sample_accepted"] == []
+    # It passed every check, so it still has a security record (AU-2).
+    [(_, _, reason, details)] = [e for e in queued if e[0] == "enroll_sample_refused"]
+    assert reason == "not_saved" and details["samples_accepted"] == 0

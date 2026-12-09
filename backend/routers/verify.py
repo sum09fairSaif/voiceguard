@@ -24,7 +24,7 @@ from db import (
 from decision import decide
 from email_verification import require_verified_email
 from embedding import Embedder, Embedding, get_embedder, timed_embed
-from identity_check import IdentityResult, ModelMismatch, ServiceMisconfigured, check_identity
+from identity_check import IdentityResult, ServiceMisconfigured, check_identity
 from liveness_check import LivenessResult, check_liveness
 from rate_limit import count_client_request, count_request
 from schemas import ContentScore, VerifyResponse
@@ -111,9 +111,11 @@ def verify(
         raise
     if passage is None:
         release_transcription(rate_limits)
-        analytics.record(
-            "passage_refused", user_id, reason=refusal_reason(challenges, attempt_id, user_id), purpose="verify"
-        )
+        # Why takes a database read, so only when it will be sent.
+        if analytics.enabled():
+            analytics.record(
+                "passage_refused", user_id, reason=refusal_reason(challenges, attempt_id, user_id), purpose="verify"
+            )
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="This passage has expired or was already used. Please get a new one.",
@@ -129,15 +131,12 @@ def verify(
         # One model-service call gives both the voice embedding and the
         # liveness score.
         # The answer is checked there (a liveness model, the voiceprint's
-        # size), so an unusable one is counted as such on the dashboards.
+        # size, so the comparison below can't fail on it), and an unusable
+        # one is counted as such on the dashboards.
         embedding = timed_embed(
             embed, recording, f"attempt.{extension}", user_id, "verify", expected_size=len(voiceprint)
         )
-        try:
-            identity = check_identity(voiceprint, embedding.vector)
-        except ValueError as exc:
-            # Sizes differ: the service is running a different model.
-            raise ModelMismatch("The embedding doesn't match the voiceprint's model.") from exc
+        identity = check_identity(voiceprint, embedding.vector)
         liveness = check_liveness(embedding.liveness, embedding.liveness_model)
         # The scores stay on the server (see VerifyResponse); log them so
         # the thresholds can be tuned from real attempts.
