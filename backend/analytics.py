@@ -4,23 +4,24 @@ and only when POSTHOG_API_KEY is set.
 
 These aren't security records (those are in audit.py), but they follow the
 same rules: each event may carry only the fields listed in FIELDS, with plain
-values (audit.clean_fields), and never an email, address, password, token,
+values (posthog_queue.clean_fields), and never an email, address, password, token,
 audio, transcript, passage or score. A user, when there is one, is the same
 keyed stand-in as in the security events. Recording never slows or fails a
-request: it uses audit.py's background queue, and any problem is only logged.
+request: it uses the background queue in posthog_queue.py, and any problem is
+only logged.
 """
 
 import logging
 import threading
 import time
 
-import audit
 import config
+import posthog_queue
 
 logger = logging.getLogger("voiceguard.analytics")
 
 # Each event and the only fields it may carry (each field's kind is in
-# audit.FIELD_KINDS).
+# posthog_queue.FIELD_KINDS).
 FIELDS: dict[str, frozenset[str]] = {
     # One call to the speech-to-text service (OpenAI Whisper), with the model
     # used. outcome: ok, unreadable or unavailable; purpose: verify or enroll.
@@ -132,7 +133,7 @@ def record(event: str, user_id: str | None = None, **fields) -> None:
     if not config.POSTHOG_API_KEY:
         return
     try:
-        properties = audit.clean_fields(event, fields, FIELDS[event])
+        properties = posthog_queue.clean_fields(event, fields, FIELDS[event])
         # Which problem a warning is about (its kind and switch or event),
         # never its error, so the set of problems stays small and known.
         problem = (properties.get("kind"), properties.get("name"))
@@ -144,7 +145,7 @@ def record(event: str, user_id: str | None = None, **fields) -> None:
                     return
                 # Marked only once really queued: a warning dropped from a
                 # full queue mustn't keep the next one quiet.
-                if audit._enqueue(event, audit.hashed(user_id), None, properties):
+                if posthog_queue.enqueue(event, posthog_queue.hashed(user_id), None, properties):
                     _last_warned[problem] = time.monotonic()
             return
         # The reason or part has been cleaned to a short word from our own
@@ -152,6 +153,6 @@ def record(event: str, user_id: str | None = None, **fields) -> None:
         kind = (event, properties.get("reason") or properties.get("part"))
         if event in BURSTY and not _within_burst(kind):
             return
-        audit._enqueue(event, audit.hashed(user_id), None, properties)
+        posthog_queue.enqueue(event, posthog_queue.hashed(user_id), None, properties)
     except Exception as exc:  # noqa: BLE001  recording must never fail the request
         logger.warning("analytics_not_recorded where=posthog event=%s reason=%s", event, type(exc).__name__)

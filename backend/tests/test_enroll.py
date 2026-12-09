@@ -6,6 +6,7 @@ import pytest
 from bson import ObjectId
 
 import config
+import posthog_queue
 from audio_upload import MAX_AUDIO_BYTES
 from embedding import Embedding, get_embedder
 from identity_check import IdentityUnavailable
@@ -1304,11 +1305,10 @@ def test_starting_again_after_abandoning_begins_from_nothing(client, embedder, f
 
 
 def _posthog(monkeypatch):
-    import audit
 
     queued = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: queued.append(args))
     return queued
 
 

@@ -7,6 +7,7 @@ from bson import ObjectId
 from pymongo.errors import ServerSelectionTimeoutError
 
 import config
+import posthog_queue
 from audio_upload import MAX_AUDIO_BYTES
 from challenges import create_challenge
 from db import get_challenges_collection, get_users_collection
@@ -1157,11 +1158,10 @@ def test_a_rejection_counted_just_after_a_replacement_is_taken_back(
 
 @pytest.fixture
 def posthog(monkeypatch):
-    import audit
 
     queued = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: queued.append(args))
     return queued
 
 

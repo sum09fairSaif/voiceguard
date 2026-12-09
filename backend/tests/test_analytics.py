@@ -5,6 +5,7 @@ import pytest
 import analytics
 import audit
 import config
+import posthog_queue
 from audit import hashed
 
 
@@ -13,7 +14,7 @@ def sent(monkeypatch):
     queued = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
     # Like the real queue: True when queued.
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args) or True)
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: queued.append(args) or True)
     return queued
 
 
@@ -58,7 +59,7 @@ def test_an_unknown_event_is_only_logged(sent, caplog):
 def test_nothing_is_sent_without_a_posthog_key(monkeypatch):
     queued = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: queued.append(args))
 
     analytics.record("api_started", version="abc1234")
 
@@ -71,7 +72,7 @@ def test_a_queue_problem_never_reaches_the_caller(monkeypatch, caplog):
     def broken(*args):
         raise RuntimeError("queue broke")
 
-    monkeypatch.setattr(audit, "_enqueue", broken)
+    monkeypatch.setattr(posthog_queue, "enqueue", broken)
 
     analytics.record("api_started", version="abc1234")  # no exception
 
@@ -449,7 +450,7 @@ def test_a_warning_dropped_from_a_full_queue_doesnt_silence_the_next(monkeypatch
     queued = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
     answers = iter([False, True])
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: queued.append(args) or next(answers))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: queued.append(args) or next(answers))
 
     analytics.record("health_warning", kind="audit_not_saved", name="signup")
     analytics.record("health_warning", kind="audit_not_saved", name="signup")
@@ -620,7 +621,7 @@ def test_a_health_warning_is_checked_queued_and_marked_in_one_step(monkeypatch):
     # So requests reporting the same problem at once can't all send it.
     held = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: held.append(analytics._lock.locked()) or True)
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: held.append(analytics._lock.locked()) or True)
 
     analytics.record("health_warning", kind="switch_unreadable", name="signups")
 

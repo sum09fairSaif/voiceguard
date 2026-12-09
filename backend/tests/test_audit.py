@@ -7,6 +7,7 @@ from pymongo.errors import ServerSelectionTimeoutError
 
 import audit
 import config
+import posthog_queue
 from audit import EVENTS, hashed, track
 
 SIGNUP = {"full_name": "Sam Doe", "email": "sam@example.com", "password": "correct-horse-battery"}
@@ -75,7 +76,7 @@ def test_a_database_failure_never_fails_the_caller(monkeypatch, caplog):
 
 def test_nothing_leaves_the_server_without_a_posthog_key(monkeypatch):
     sent = []
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: sent.append(args))
 
     track("signup", "u1")
 
@@ -85,7 +86,7 @@ def test_nothing_leaves_the_server_without_a_posthog_key(monkeypatch):
 def test_with_a_key_the_same_event_goes_to_posthog_in_the_background(monkeypatch):
     sent = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: sent.append(args))
 
     track("voice_check_rejected", "u1", reason="voice")
 
@@ -104,12 +105,12 @@ def test_the_posthog_payload_holds_no_personal_data(monkeypatch):
         posted.update(url=url, json=json)
         return Response()
 
-    monkeypatch.setattr(audit._http, "post", fake_post)
+    monkeypatch.setattr(posthog_queue._http, "post", fake_post)
 
-    audit._send_to_posthog("login_failed", hashed("u1"), "wrong_password")
+    posthog_queue._send_to_posthog("login_failed", hashed("u1"), "wrong_password")
 
     assert posted["url"] == "https://us.i.posthog.com/capture/"
-    assert audit._http.timeout.read == 2.0
+    assert posthog_queue._http.timeout.read == 2.0
     assert posted["json"]["distinct_id"] == hashed("u1")
     assert posted["json"]["properties"] == {"reason": "wrong_password", "source": "backend"}
 
@@ -120,9 +121,9 @@ def test_a_posthog_failure_is_only_logged(monkeypatch, caplog):
     def unreachable(*args, **kwargs):
         raise audit.httpx.ConnectError("unreachable")
 
-    monkeypatch.setattr(audit._http, "post", unreachable)
+    monkeypatch.setattr(posthog_queue._http, "post", unreachable)
 
-    audit._send_to_posthog("signup", None, None)  # no exception
+    posthog_queue._send_to_posthog("signup", None, None)  # no exception
 
     assert "audit_not_recorded where=posthog event=signup" in caplog.text
 
@@ -137,9 +138,9 @@ def test_queued_events_are_sent_by_the_background_thread(monkeypatch):
         sent.append(args)
         delivered.set()
 
-    monkeypatch.setattr(audit, "_send_to_posthog", fake_send)
+    monkeypatch.setattr(posthog_queue, "_send_to_posthog", fake_send)
 
-    audit._enqueue("signup", hashed("u1"), None)
+    posthog_queue.enqueue("signup", hashed("u1"), None)
 
     assert delivered.wait(2)
     assert sent == [("signup", hashed("u1"), None, None)]
@@ -149,22 +150,22 @@ def test_a_full_queue_drops_events_with_a_log_line_instead_of_growing(monkeypatc
     import queue
 
     small = queue.Queue(maxsize=2)
-    monkeypatch.setattr(audit, "_queue", small)
-    monkeypatch.setattr(audit, "_dropped", 0)
+    monkeypatch.setattr(posthog_queue, "_queue", small)
+    monkeypatch.setattr(posthog_queue, "_dropped", 0)
     # A worker that's busy (never takes from the queue), as in a flood.
-    monkeypatch.setattr(audit, "_worker", type("Busy", (), {"is_alive": lambda self: True})())
+    monkeypatch.setattr(posthog_queue, "_worker", type("Busy", (), {"is_alive": lambda self: True})())
 
     for _ in range(5):
-        audit._enqueue("login_failed", None, "wrong_password")
+        posthog_queue.enqueue("login_failed", None, "wrong_password")
 
     assert small.qsize() == 2
-    assert audit._dropped == 3
+    assert posthog_queue._dropped == 3
     # Logged once for the first drop, not once per drop.
     assert caplog.text.count("where=posthog_queue_full") == 1
 
 
 def test_the_queue_has_a_limit():
-    assert 0 < audit._queue.maxsize == audit.QUEUE_LIMIT <= 10_000
+    assert 0 < posthog_queue._queue.maxsize == posthog_queue.QUEUE_LIMIT <= 10_000
 
 
 # --- The user-id stand-in is keyed (Sumehra's review on #168) ------------------
@@ -251,7 +252,7 @@ def test_every_event_name_is_one_the_record_accepts():
 def test_details_go_to_posthog_but_never_into_the_record(monkeypatch, audit_events):
     sent = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: sent.append(args))
 
     track("voice_check_rejected", "u1", reason="liveness", details={"seconds": 2.5, "liveness_passed": False})
 
@@ -263,7 +264,7 @@ def test_details_go_to_posthog_but_never_into_the_record(monkeypatch, audit_even
 def test_details_not_on_the_events_list_are_dropped(monkeypatch):
     sent = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: sent.append(args))
 
     track("voice_check_approved", "u1", details={"seconds": 1.0, "liveness_score": 1.4, "email": "sam@example.com"})
     track("login_failed", "u1", reason="wrong_password", details={"seconds": 1.0})
@@ -293,7 +294,7 @@ def test_details_not_on_the_events_list_are_dropped(monkeypatch):
     ],
 )
 def test_a_field_of_the_wrong_kind_is_dropped_and_logged_by_name_only(field, value, caplog):
-    assert audit.clean_fields("voice_check_approved", {field: value}, frozenset({field})) == {}
+    assert posthog_queue.clean_fields("voice_check_approved", {field: value}, frozenset({field})) == {}
     assert f"analytics_field_dropped event=voice_check_approved field={field}" in caplog.text
     assert "sam@example.com" not in caplog.text
 
@@ -312,18 +313,18 @@ def test_a_field_of_the_wrong_kind_is_dropped_and_logged_by_name_only(field, val
     ],
 )
 def test_a_field_of_the_right_kind_passes(field, value):
-    assert audit.clean_fields("voice_check_approved", {field: value}, frozenset({field})) == {field: value}
+    assert posthog_queue.clean_fields("voice_check_approved", {field: value}, frozenset({field})) == {field: value}
 
 
 def test_numbers_are_rounded():
-    assert audit.clean_fields("e", {"seconds": 1.23456789}, frozenset({"seconds"})) == {"seconds": 1.235}
+    assert posthog_queue.clean_fields("e", {"seconds": 1.23456789}, frozenset({"seconds"})) == {"seconds": 1.235}
 
 
 def test_every_allowed_field_has_a_kind():
     import analytics
 
     for fields in [*audit.DETAILS.values(), *analytics.FIELDS.values()]:
-        assert fields <= set(audit.FIELD_KINDS), fields - set(audit.FIELD_KINDS)
+        assert fields <= set(posthog_queue.FIELD_KINDS), fields - set(posthog_queue.FIELD_KINDS)
 
 
 def test_details_never_replace_the_source(monkeypatch):
@@ -334,9 +335,9 @@ def test_details_never_replace_the_source(monkeypatch):
             return None
 
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "phc_test")
-    monkeypatch.setattr(audit._http, "post", lambda url, json: posted.update(json=json) or Response())
+    monkeypatch.setattr(posthog_queue._http, "post", lambda url, json: posted.update(json=json) or Response())
 
-    audit._send_to_posthog("voice_check_approved", hashed("u1"), None, {"seconds": 1.5, "source": "frontend"})
+    posthog_queue._send_to_posthog("voice_check_approved", hashed("u1"), None, {"seconds": 1.5, "source": "frontend"})
 
     assert posted["json"]["properties"] == {"reason": None, "seconds": 1.5, "source": "backend"}
 
@@ -344,7 +345,7 @@ def test_details_never_replace_the_source(monkeypatch):
 def test_without_a_key_details_are_not_sent_either(monkeypatch):
     sent = []
     monkeypatch.setattr(config, "POSTHOG_API_KEY", "")
-    monkeypatch.setattr(audit, "_enqueue", lambda *args: sent.append(args))
+    monkeypatch.setattr(posthog_queue, "enqueue", lambda *args: sent.append(args))
 
     track("voice_check_approved", "u1", details={"seconds": 1.0})
 
