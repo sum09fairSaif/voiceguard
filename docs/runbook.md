@@ -155,29 +155,20 @@ an address at the hosting edge needs the hosting account owner.
 | `EMAIL_API_KEY` (email sending) | New key in the email provider's dashboard, then on the server; delete the old one | Emails fail until the new key is set |
 | `EMBEDDING_SERVICE_HF_TOKEN` (model service access) | New token in the model host's settings, then on the server; delete the old one | Voice checks fail until the new token is set |
 | `EMBEDDING_SERVICE_TOKEN` | New value on both the server and the model service | Voice checks fail until both match |
-| `VOICEPRINT_KEY` | **Don't just replace it**: existing voiceprints can't be read with a new key. Re-encrypt them first (not built yet) or everyone must re-enroll | Voice checks fail for enrolled users |
+| `VOICEPRINT_KEY` | **Don't just replace it**: existing voiceprints can't be read with a new key. Re-encrypt them first (there's no tool for this) or everyone must re-enroll | Voice checks fail for enrolled users |
 
 **Something else is wrong and you're not sure.** Pausing is safe and reversible:
 pause the part that's misbehaving, then tell the team.
 
 ## One-off steps after a deploy
 
-**After the release with #270 (keyed email hashes).** Once it's live on
-Render, from `backend/` with the venv active and the team's `.env`:
-
-    python scripts/clear_address_counters.py          # counts only
-    python scripts/clear_address_counters.py --yes    # deletes
-
-It deletes the sign-in lockout records and per-address email-code and
-reset-request counters left from before #270, which were kept under a plain
-hash of the email address. Deleting them now, instead of waiting up to an hour
-for them to expire, means no copy of the database can match them against a
-list of addresses. It costs nothing more than the deploy: those old rows
-stopped counting when the keys changed.
-
-It keeps every lockout and counter made since the deploy (they're marked
-`keyed: true`), so there's no need to pause anything first: an active lockout
-or count is never reset, whenever it runs. Running it again is harmless.
+**After the release with #270 (keyed email hashes),** released 2026-12-07 in
+#273. Sign-in lockout records and per-address email-code and reset-request
+counters from before it were kept under a plain hash of the email address.
+They stopped counting at the deploy, when the keys changed, and expired on
+their own within about an hour. `scripts/clear_address_counters.py` deletes
+any such rows sooner (`--yes` to delete; without it, it only counts them) and
+keeps every lockout and counter made since (marked `keyed: true`).
 
 ## Who to tell
 
