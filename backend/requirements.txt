@@ -9,7 +9,7 @@ email-validator==2.4.0
 openai==3.53.0
 python-multipart==0.0.34
 httpx==0.28.1
-cryptography==50.0.2
+cryptography==51.0.1
 
 # Not installed here:
 # openai-whisper (self-hosted; we use the hosted API for now)
